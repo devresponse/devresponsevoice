@@ -147,6 +147,10 @@ export function unmadeRecord(charge: UnmadeCharge, status: 'failed' | 'void' = '
 const REFUND_STATUS: Readonly<Record<string, RefundRecord['status']>> = {
   refundSettledSuccessfully: 'paid',
   refundPendingSettlement: 'waiting',
+  // Held for a person, as a payment can be. Until they decide, nobody may pay it back again.
+  FDSPendingReview: 'waiting',
+  FDSAuthorizedPendingReview: 'waiting',
+  underReview: 'waiting',
   pendingFinalSettlement: 'waiting',
   updatingSettlement: 'waiting',
 };

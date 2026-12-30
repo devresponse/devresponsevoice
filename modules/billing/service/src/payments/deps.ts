@@ -103,6 +103,10 @@ export function reachableProvider(adapters: AdapterLookup, held: { provider: str
   return provider;
 }
 
+/** Whether the provider answered, and won't do this however often it is asked. */
+export const isRefusal = (error: unknown): boolean =>
+  isVendorError(error) && (error.kind === 'invalid_request' || error.kind === 'not_found');
+
 /** Runs a request's work at the provider: its failure answers 503, with what went wrong in the log only. */
 export async function askProvider<T>(logger: Logger, work: () => Promise<T>): Promise<T> {
   try {
@@ -111,7 +115,10 @@ export async function askProvider<T>(logger: Logger, work: () => Promise<T>): Pr
     if (!isVendorError(error)) throw error;
     logger.error('the payment provider failed', { provider: error.adapter, kind: error.kind, message: error.message });
     throw new ApiProblem('unavailable', {
-      detail: "The payment provider doesn't answer now. Try again in a few minutes.",
+      detail:
+        error.kind === 'invalid_request'
+          ? "The payment provider refused this. Check the card and the address on the provider's page, or ask us."
+          : "The payment provider doesn't answer now. Try again in a few minutes.",
     });
   }
 }

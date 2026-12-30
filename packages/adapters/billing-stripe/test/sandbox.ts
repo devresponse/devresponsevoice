@@ -83,7 +83,7 @@ try {
   say('With a discount', await stripe.renewals.set(id, { ...same, discount: less }));
   say('And back', await stripe.renewals.set(id, { ...same, cancel: true }));
   const charge = { orderId: `${run}-upgrade`, orgId: 'org_sandbox', customerId, description: 'Sandbox upgrade' };
-  say('The saved card', await stripe.charge({ ...charge, amount: cad(5_000), tax: null }));
+  say('The saved card', await stripe.charge({ ...charge, amount: cad(5_000), tax: null, startedBy: 'customer' }));
   say('The customer’s page', await stripe.customerPage({ customerId, returnUrl: 'https://example.com' }));
 } finally {
   await stripe.renewals.end(id);

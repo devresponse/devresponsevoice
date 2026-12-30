@@ -90,6 +90,7 @@ export interface StripeDiscount {
 export interface StripeSubscription {
   id: string;
   status: string;
+  automatic_tax: { enabled: boolean };
   cancel_at_period_end: boolean;
   customer: Ref<{ id: string }>;
   default_payment_method: Ref<{ id: string }>;
@@ -207,6 +208,8 @@ export function chargeRecord(invoice: StripeInvoice): ChargeRecord {
 }
 
 function chargeStatus(invoice: StripeInvoice, renews: boolean): ChargeRecord['status'] {
+  // Stripe tries a renewal by itself. One of ours is tried by `charge` alone.
+  const untried = renews ? 'waiting' : 'draft';
   switch (invoice.status) {
     case 'paid':
       return 'paid';
@@ -214,12 +217,17 @@ function chargeStatus(invoice: StripeInvoice, renews: boolean): ChargeRecord['st
     case 'uncollectible':
       return 'void';
     case 'draft':
-      return 'waiting';
+      return untried;
     default:
-      // Ours are charged at once, so an open one that wasn't tried had no card to try.
-      return invoice.attempted || !renews ? 'failed' : 'waiting';
+      return invoice.attempted || wasRefused(paymentIntentOf(invoice)) ? 'failed' : untried;
   }
 }
+
+/** The payment says it before the invoice does. */
+const wasRefused = (intent: Ref<PaymentIntent>): boolean =>
+  intent != null &&
+  typeof intent !== 'string' &&
+  (intent.status === 'requires_action' || intent.last_payment_error != null);
 
 /** The payment that paid it, or else the last one tried. */
 function paymentIntentOf(invoice: StripeInvoice): Ref<PaymentIntent> {

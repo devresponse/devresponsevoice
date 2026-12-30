@@ -868,6 +868,7 @@ function chargeOf(subject: BillingProvider, customerId: string, amount: Money): 
     description: 'Pro instead of Starter',
     amount,
     tax: subject.salesTax ? null : cad(650),
+    startedBy: 'customer',
   };
 }
 

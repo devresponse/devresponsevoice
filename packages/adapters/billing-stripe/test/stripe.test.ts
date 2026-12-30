@@ -175,6 +175,7 @@ describe('stripe: requests', () => {
         description: 'x',
         amount,
         tax: null,
+        startedBy: 'customer',
       });
     }
     expect(await world.subject.charges(new Date(0), new Date('2100-01-01T00:00:00Z'))).toHaveLength(105);
@@ -199,6 +200,21 @@ describe('stripe: the catalog', () => {
     await world.vendor.fetch(new Request('https://api.stripe.test/v1/prices', { method: 'POST', headers, body }));
     expect(await world.subject.syncCatalog([], { dryRun: false })).toEqual([]);
     expect(world.vendor.sells()).toMatchObject([{ itemId: 'mug', onSale: true }]);
+  });
+
+  it('forgets a price it took off sale: a subscriber who goes back to it has it again', async () => {
+    const world = setup();
+    const { subscriptionId } = await buy(world, 'order_1', { lines: [{ item: STARTER, quantity: 1 }] });
+    await world.subject.syncCatalog([PRO], { dryRun: false });
+    const terms = (item: SoldItem) => ({
+      lines: [{ item, quantity: 1 }],
+      cancel: false,
+      paused: false,
+      discount: null,
+    });
+    await world.subject.renewals.set(subscriptionId, terms(PRO));
+    await world.subject.renewals.set(subscriptionId, terms(STARTER));
+    expect(world.vendor.sells().find((one) => one.itemId === STARTER.id)?.onSale).toBe(true);
   });
 
   it('remembers a price it found, and looks again when the amount is another', async () => {
@@ -291,6 +307,7 @@ describe('stripe: charges of ours', () => {
     description: 'Pro instead of Starter',
     amount: cad(5_000),
     tax: null,
+    startedBy: 'customer' as const,
   });
 
   it('finds the invoice of an order when Stripe has forgotten the request, and never charges twice', async () => {
@@ -319,6 +336,41 @@ describe('stripe: charges of ours', () => {
       expect(charge).toMatchObject({ status: 'paid', amount: cad(5_000), tax: cad(650) });
       expect(await world.subject.charges(new Date(0), new Date('2100-01-01T00:00:00Z'))).toHaveLength(2);
     }
+  });
+
+  it('says that one it only began was never tried, and nobody but its order finishes it', async () => {
+    for (const path of [/\/invoiceitems$/, /\/finalize$/, /\/pay$/]) {
+      const world = setup();
+      const { request } = await buy(world, 'order_1', { keepCard: true });
+      world.vendor.failOn({ method: 'POST', path, status: 429 });
+      expect((await failureOf(world.subject.charge(ask(request.customerId)))).kind).toBe('rate_limited');
+      const all = await world.subject.charges(new Date(0), new Date('2100-01-01T00:00:00Z'));
+      const begun = all.find((charge) => charge.orderId === 'order_2');
+      const id = begun?.id ?? '';
+      expect(begun).toMatchObject({ status: 'draft', paidAt: null, payUrl: null });
+      // Stripe announces it like any invoice, and the empty one would be paid at once if it were finalized.
+      expect(await world.subject.renewals.collect(id)).toMatchObject({ id, status: 'draft' });
+      expect(await world.subject.charge(ask(request.customerId))).toMatchObject({ id, status: 'paid' });
+    }
+  });
+
+  it('adds the amount once, also when Stripe failed after it did', async () => {
+    const world = setup();
+    const { request } = await buy(world, 'order_1', { keepCard: true });
+    world.vendor.failOn({ method: 'POST', path: /\/invoiceitems$/, status: 500, acts: true });
+    expect((await failureOf(world.subject.charge(ask(request.customerId)))).kind).toBe('unavailable');
+    expect(await world.subject.charge(ask(request.customerId))).toMatchObject({ status: 'paid', amount: cad(5_000) });
+  });
+
+  it('gives up one it only began, also when Stripe can never finalize it', async () => {
+    const world = setup();
+    const { request } = await buy(world, 'order_1', { keepCard: true });
+    const code = 'customer_tax_location_invalid';
+    world.vendor.failOn({ method: 'POST', path: /\/finalize$/, status: 400, code, times: 100 });
+    expect((await failureOf(world.subject.charge(ask(request.customerId)))).kind).toBe('invalid_request');
+    const [begun] = await world.subject.charges(new Date(0), new Date('2100-01-01T00:00:00Z'));
+    expect(await world.subject.giveUp(begun?.id ?? '')).toMatchObject({ id: begun?.id, status: 'void', payUrl: null });
+    expect(await world.subject.read({ kind: 'charge', id: begun?.id ?? '' })).toBeNull();
   });
 
   it('takes the customer’s own card, or else the newest they paid with, which it keeps', async () => {
@@ -432,6 +484,40 @@ describe('stripe: subscriptions', () => {
     expect(update().at(-1)?.params.discounts).toBe('');
   });
 
+  it('starts to charge the sales tax on one bought before it was switched on, and stops with it', async () => {
+    const before = setup({ tax: false });
+    const { subscriptionId } = await buy(before, 'order_1', { lines: [{ item: STARTER, quantity: 1 }] });
+    const taxed = createStripeBilling({ secretKey: new Secret(KEY), tax: true, fetch: before.vendor.fetch });
+    const same = { lines: [{ item: STARTER, quantity: 1 }], cancel: false, paused: false, discount: null };
+    const renewed = async (by: typeof taxed) => {
+      await by.renewals.set(subscriptionId, same);
+      const charge = await by.read({ kind: 'charge', id: before.vendor.renew(subscriptionId) ?? '' });
+      return charge?.kind === 'charge' ? charge.tax : null;
+    };
+    expect(await renewed(taxed)).toEqual(cad(481));
+    expect(await renewed(before.subject)).toEqual(cad(0));
+  });
+
+  it('changes what is charged also when Stripe can’t tell the tax for the address', async () => {
+    const before = setup({ tax: false });
+    const { subscriptionId } = await buy(before, 'order_1', { lines: [{ item: STARTER, quantity: 1 }] });
+    const taxed = createStripeBilling({ secretKey: new Secret(KEY), tax: true, fetch: before.vendor.fetch });
+    // The card moves to the customer first, so that the terms are the next request.
+    const terms = (item: SoldItem) => ({
+      lines: [{ item, quantity: 1 }],
+      cancel: false,
+      paused: false,
+      discount: null,
+    });
+    await before.subject.renewals.set(subscriptionId, terms(STARTER));
+    const code = 'customer_tax_location_invalid';
+    for (const _ of ['a change', 'the same again']) {
+      before.vendor.failOn({ method: 'POST', path: /\/subscriptions\/sub_\d+$/, status: 400, code });
+      const record = await taxed.renewals.set(subscriptionId, terms(PRO));
+      expect(record.lines).toEqual([{ itemId: PRO.id, quantity: 1 }]);
+    }
+  });
+
   it('a renewal of nothing is paid without a card', async () => {
     const world = setup();
     const { subscriptionId } = await buy(world, 'order_1', {
@@ -517,8 +603,64 @@ describe('stripe: refunds', () => {
     world.vendor.cards('card');
     const { customerId } = request;
     const ask = { orderId: 'order_2', orgId: 'org_1', customerId, description: 'x', amount: cad(5_000), tax: null };
-    const { id } = await world.subject.charge(ask);
+    const { id } = await world.subject.charge({ ...ask, startedBy: 'customer' });
     expect((await failureOf(world.subject.refund(back(id, 'refund_1', 100)))).kind).toBe('invalid_request');
+  });
+});
+
+describe('stripe: a failure of its own', () => {
+  const failsOnce = (path: RegExp, acts = false) => ({ method: 'POST', path, status: 500, acts });
+
+  it('is repeated for a day under the same key, and still the page opens at the next try, once', async () => {
+    for (const acts of [false, true]) {
+      const world = setup();
+      const request = await order(world, 'order_1');
+      world.vendor.failOn(failsOnce(/\/checkout\/sessions$/, acts));
+      const { checkoutId } = await world.subject.checkout(request);
+      expect((await world.subject.checkout(request)).checkoutId).toBe(checkoutId);
+      const open = await world.vendor.fetch(
+        new Request(`https://api.stripe.test/v1/checkout/sessions?customer=${request.customerId}`, {
+          headers: { authorization: `Bearer ${KEY}` },
+        }),
+      );
+      expect(((await open.json()) as { data: unknown[] }).data).toHaveLength(1);
+    }
+  });
+
+  it('stops nobody from buying an item, or from opening the customer page, after it', async () => {
+    const world = setup();
+    const request = await order(world, 'order_1');
+    world.vendor.failOn(failsOnce(/\/prices$/));
+    expect((await failureOf(world.subject.checkout(request))).kind).toBe('unavailable');
+    await world.subject.checkout(request);
+    const page = { customerId: request.customerId, returnUrl: 'https://voice.example.com/billing' };
+    world.vendor.failOn(failsOnce(/\/configurations$/));
+    expect((await failureOf(world.subject.customerPage(page))).kind).toBe('unavailable');
+    await world.subject.customerPage(page);
+  });
+
+  it('that made the price all the same makes no second one', async () => {
+    const world = setup();
+    const request = await order(world, 'order_1');
+    world.vendor.failOn(failsOnce(/\/prices$/, true));
+    expect((await failureOf(world.subject.checkout(request))).kind).toBe('unavailable');
+    await world.subject.checkout(request);
+    expect(world.vendor.sells()).toHaveLength(1);
+  });
+
+  it('two servers that sell an item for the first time at once sell the same one', async () => {
+    const world = setup();
+    const request = await order(world, 'order_1');
+    // The other one makes it between this one's look and its request.
+    const late = createStripeBilling({
+      secretKey: new Secret(KEY),
+      fetch: async (sent) => {
+        if (sent.method === 'POST' && sent.url.endsWith('/v1/prices')) await world.subject.checkout(request);
+        return world.vendor.fetch(sent);
+      },
+    });
+    await late.checkout({ ...request, orderId: 'order_2' });
+    expect(world.vendor.sells()).toHaveLength(1);
   });
 });
 

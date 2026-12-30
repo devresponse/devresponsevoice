@@ -64,6 +64,10 @@ export { EVENTS as STRIPE_EVENTS } from './webhook.ts';
 const WITH_PAYMENT: Params = { expand: ['payments.data.payment.payment_intent'] };
 /** How many lookup keys one request may name. */
 const KEYS_PER_REQUEST = 10;
+/** Stripe's code for a customer whose address is missing or not enough to work out the sales tax. */
+const NO_TAX_LOCATION = 'customer_tax_location_invalid';
+/** How long a key made after a failure stays the same, so two requests at once open one page. */
+const KEY_MS = 600_000;
 /** Marks the portal's configuration that is ours, and which version of it. */
 const PORTAL = { key: 'voice_portal', version: '1' };
 
@@ -74,7 +78,7 @@ export interface StripeBillingSettings extends Omit<ClientSettings, 'secretKey'>
   webhookSecret?: Secret | undefined;
   /** `STRIPE_TAX`. Default off. */
   tax?: boolean;
-  /** The clock webhooks are checked against. Default: the system's. */
+  /** The clock. Default: the system's. */
   now?: () => Date;
 }
 
@@ -102,8 +106,8 @@ export class StripeBilling implements BillingProvider {
   };
   readonly #settings: StripeBillingSettings;
   readonly #stripe: StripeClient;
-  /** Prices never change, so an item found once is known until the process ends. */
-  readonly #prices = new Map<string, string>();
+  /** Prices never change, so an item found once is known until the process ends, or until it is retired here. */
+  readonly #prices = new Map<string, { terms: string; id: string }>();
   #portal: string | null = null;
 
   constructor(settings: StripeBillingSettings) {
@@ -152,8 +156,8 @@ export class StripeBilling implements BillingProvider {
 
   /** The Stripe price of an item, made when Stripe doesn't have it. One with another amount is never sold. */
   async #priceOf(item: SoldItem): Promise<string> {
-    const cached = this.#prices.get(`${item.id} ${item.amount.amountMinor} ${item.amount.currency} ${item.interval}`);
-    if (cached !== undefined) return cached;
+    const cached = this.#prices.get(item.id);
+    if (cached?.terms === termsOf(item)) return cached.id;
     const price = (await this.#knownPrices([item.id])).get(item.id) ?? null;
     if (price !== null && !sameTerms(price, item)) {
       throw this.#error('invalid_request', `Stripe has ${item.id} with another amount or period`);
@@ -162,26 +166,33 @@ export class StripeBilling implements BillingProvider {
   }
 
   async #sell(item: SoldItem, price: StripePrice | null): Promise<string> {
-    let id = price?.id;
-    if (price === null) {
-      const made = await this.#stripe.post<StripePrice>(
-        '/v1/prices',
-        {
-          currency: item.amount.currency.toLowerCase(),
-          unit_amount: item.amount.amountMinor,
-          lookup_key: item.id,
-          tax_behavior: 'exclusive',
-          ...(item.interval === null ? {} : { recurring: { interval: item.interval } }),
-          product_data: { name: item.name, metadata: { [META.item]: item.id } },
-          metadata: { [META.item]: item.id },
-        },
-        `price:${item.id}`,
-      );
-      id = made.id;
-    } else if (!price.active) await this.#stripe.post(`/v1/prices/${price.id}`, { active: true });
-    const found = id as string;
-    this.#prices.set(`${item.id} ${item.amount.amountMinor} ${item.amount.currency} ${item.interval}`, found);
-    return found;
+    const { id, active } = price ?? (await this.#newPrice(item));
+    if (!active) await this.#stripe.post(`/v1/prices/${id}`, { active: true });
+    this.#prices.set(item.id, { terms: termsOf(item), id });
+    return id;
+  }
+
+  /**
+   * No idempotency key: only one price can have the lookup key, so a second one is refused, while a key
+   * would repeat a failure of Stripe's own for a day to everybody who buys the item.
+   */
+  async #newPrice(item: SoldItem): Promise<StripePrice> {
+    try {
+      return await this.#stripe.post<StripePrice>('/v1/prices', {
+        currency: item.amount.currency.toLowerCase(),
+        unit_amount: item.amount.amountMinor,
+        lookup_key: item.id,
+        tax_behavior: 'exclusive',
+        ...(item.interval === null ? {} : { recurring: { interval: item.interval } }),
+        product_data: { name: item.name, metadata: { [META.item]: item.id } },
+        metadata: { [META.item]: item.id },
+      });
+    } catch (error) {
+      // Somebody else has made it a moment ago.
+      const theirs = isRefused(error) ? (await this.#knownPrices([item.id])).get(item.id) : undefined;
+      if (theirs === undefined || !sameTerms(theirs, item)) throw error;
+      return theirs;
+    }
   }
 
   async saveCustomer(customer: {
@@ -206,37 +217,51 @@ export class StripeBilling implements BillingProvider {
     const lines: Params[] = [];
     for (const { item, quantity } of request.lines) lines.push({ price: await this.#priceOf(item), quantity });
     const coupon = request.discount === null ? null : await this.#coupon(request.discount);
-    const session = await this.#stripe.post<StripeSession>(
-      '/v1/checkout/sessions',
-      {
-        mode: recurring ? 'subscription' : 'payment',
-        customer: request.customerId,
-        // The address decides the sales tax, also of later charges.
-        customer_update: { address: 'auto' },
-        client_reference_id: orderId,
-        metadata,
-        line_items: lines,
-        ...(coupon === null ? {} : { discounts: [{ coupon }] }),
-        automatic_tax: { enabled: this.#settings.tax === true },
-        allowed_payment_method_types: ['card'],
-        success_url: request.returnUrl,
-        cancel_url: request.cancelUrl,
-        expires_at: request.expiresAt,
-        ...(recurring
-          ? {
-              // A first payment of nothing still needs the card of the later ones.
-              payment_method_collection: 'always',
-              subscription_data: { metadata, billing_mode: { type: 'classic' } },
-            }
-          : {
-              invoice_creation: { enabled: true, invoice_data: { metadata } },
-              ...(request.keepCard ? { payment_intent_data: { setup_future_usage: 'off_session' } } : {}),
-            }),
-      },
-      `checkout:${orderId}`,
-    );
+    const session = await this.#newSession(request, {
+      mode: recurring ? 'subscription' : 'payment',
+      customer: request.customerId,
+      // The address decides the sales tax, also of later charges.
+      customer_update: { address: 'auto' },
+      client_reference_id: orderId,
+      metadata,
+      line_items: lines,
+      ...(coupon === null ? {} : { discounts: [{ coupon }] }),
+      automatic_tax: { enabled: this.#taxed },
+      allowed_payment_method_types: ['card'],
+      success_url: request.returnUrl,
+      cancel_url: request.cancelUrl,
+      expires_at: request.expiresAt,
+      ...(recurring
+        ? {
+            // A first payment of nothing still needs the card of the later ones.
+            payment_method_collection: 'always',
+            subscription_data: { metadata, billing_mode: { type: 'classic' } },
+          }
+        : {
+            invoice_creation: { enabled: true, invoice_data: { metadata } },
+            ...(request.keepCard ? { payment_intent_data: { setup_future_usage: 'off_session' } } : {}),
+          }),
+    });
     if (session.url === null) throw this.#error('unavailable', 'the checkout has no page');
     return { checkoutId: session.id, url: session.url, fields: null };
+  }
+
+  /**
+   * Opens the order's one page. Stripe keeps the first answer to an idempotency key for a day, a failure of
+   * its own too: after one, the page is looked for, and asked for with a key of the present ten minutes.
+   */
+  async #newSession(request: CardPageRequest, params: Params): Promise<StripeSession> {
+    const { orderId, customerId } = request;
+    const path = '/v1/checkout/sessions';
+    const key = `checkout:${orderId}`;
+    try {
+      return await this.#stripe.post<StripeSession>(path, params, key);
+    } catch (error) {
+      if (!(error instanceof StripeError) || error.refusal.status < 500) throw error;
+    }
+    const open = await this.#stripe.list<StripeSession>(path, { customer: customerId, status: 'open' });
+    const made = open.find((session) => session.metadata?.[META.order] === orderId);
+    return made ?? this.#stripe.post<StripeSession>(path, params, `${key}:${Math.floor(this.#now() / KEY_MS)}`);
   }
 
   /** A page in Stripe's `setup` mode. The address it asks for decides the sales tax of later charges. */
@@ -247,49 +272,44 @@ export class StripeBilling implements BillingProvider {
     await this.#stripe.post(`/v1/customers/${encodeURIComponent(customerId)}`, {
       invoice_settings: { default_payment_method: '' },
     });
-    const session = await this.#stripe.post<StripeSession>(
-      '/v1/checkout/sessions',
-      {
-        mode: 'setup',
-        customer: customerId,
-        customer_update: { address: 'auto' },
-        billing_address_collection: 'required',
-        client_reference_id: orderId,
-        metadata,
-        setup_intent_data: { metadata },
-        allowed_payment_method_types: ['card'],
-        success_url: request.returnUrl,
-        cancel_url: request.cancelUrl,
-        expires_at: request.expiresAt,
-      },
-      `checkout:${orderId}`,
-    );
+    const session = await this.#newSession(request, {
+      mode: 'setup',
+      customer: customerId,
+      customer_update: { address: 'auto' },
+      billing_address_collection: 'required',
+      client_reference_id: orderId,
+      metadata,
+      setup_intent_data: { metadata },
+      allowed_payment_method_types: ['card'],
+      success_url: request.returnUrl,
+      cancel_url: request.cancelUrl,
+      expires_at: request.expiresAt,
+    });
     if (session.url === null) throw this.#error('unavailable', 'the page for the card has no address');
     return { checkoutId: session.id, url: session.url, fields: null };
   }
 
-  /** A coupon for this discount alone, so Stripe never has a code of ours that anybody could type. */
+  /**
+   * A coupon for this discount alone, so Stripe never has a code of ours that anybody could type. Its ID is
+   * ours, so it needs no idempotency key.
+   */
   async #coupon(discount: SaleDiscount): Promise<string> {
     const { off, payments } = discount;
     const id = `${couponPrefix(discount)}${payments ?? 'all'}`;
     try {
-      await this.#stripe.post(
-        '/v1/coupons',
-        {
-          id,
-          name: discount.name.slice(0, 40),
-          metadata: { [META.discount]: discount.id },
-          ...('percent' in off
-            ? { percent_off: off.percent }
-            : { amount_off: off.amount.amountMinor, currency: off.amount.currency.toLowerCase() }),
-          ...(payments === null
-            ? { duration: 'forever' }
-            : payments === 1
-              ? { duration: 'once' }
-              : { duration: 'repeating', duration_in_months: payments }),
-        },
-        `coupon:${id}`,
-      );
+      await this.#stripe.post('/v1/coupons', {
+        id,
+        name: discount.name.slice(0, 40),
+        metadata: { [META.discount]: discount.id },
+        ...('percent' in off
+          ? { percent_off: off.percent }
+          : { amount_off: off.amount.amountMinor, currency: off.amount.currency.toLowerCase() }),
+        ...(payments === null
+          ? { duration: 'forever' }
+          : payments === 1
+            ? { duration: 'once' }
+            : { duration: 'repeating', duration_in_months: payments }),
+      });
     } catch (error) {
       if (!(error instanceof StripeError) || error.refusal.code !== 'resource_already_exists') throw error;
     }
@@ -324,7 +344,7 @@ export class StripeBilling implements BillingProvider {
         currency,
         description,
         auto_advance: false,
-        automatic_tax: { enabled: this.#settings.tax === true },
+        automatic_tax: { enabled: this.#taxed },
         pending_invoice_items_behavior: 'exclude',
         metadata: { [META.order]: orderId, [META.org]: orgId },
       },
@@ -352,7 +372,12 @@ export class StripeBilling implements BillingProvider {
     // One that was tried already isn't tried again: the customer pays it by hand, or it is given up.
     if (status === 'draft' || (status === 'open' && !invoice.attempted)) {
       const card = await this.#card(customerId);
-      if (card !== null) await this.#pay(id, card);
+      if (card === null) {
+        const { receiptUrl: payUrl, ...unpaid } = await this.#charged(id);
+        // No card to try is as good as a refused one: the customer pays it by hand.
+        if (unpaid.status === 'draft')
+          return { ...unpaid, status: 'failed', failure: 'card', payUrl, receiptUrl: payUrl };
+      } else await this.#pay(id, card);
     }
     return this.#charged(id);
   }
@@ -391,8 +416,14 @@ export class StripeBilling implements BillingProvider {
 
   async giveUp(chargeId: string): Promise<ChargeRecord> {
     const path = `/v1/invoices/${encodeURIComponent(chargeId)}`;
-    const { status } = await this.#stripe.get<StripeInvoice>(path);
-    // Stripe voids no draft: it is finalized first, with nothing trying to collect it.
+    const invoice = await this.#stripe.get<StripeInvoice>(path);
+    const { status } = invoice;
+    // A draft of ours has no number yet and can be deleted, also when Stripe can't finalize it.
+    if (status === 'draft' && invoice.parent?.subscription_details == null) {
+      await this.#stripe.delete(path);
+      return { ...chargeRecord(invoice), status: 'void' };
+    }
+    // Stripe neither deletes nor voids a subscription's: it is finalized first, with nothing trying to collect it.
     if (status === 'draft') await this.#stripe.post(`${path}/finalize`, { auto_advance: false });
     if (status === 'draft' || status === 'open' || status === 'uncollectible') {
       await this.#stripe.post(`${path}/void`);
@@ -494,14 +525,23 @@ export class StripeBilling implements BillingProvider {
     if ((before.pause_collection !== null) !== terms.paused) {
       update.pause_collection = terms.paused ? { behavior: 'void' } : '';
     }
+    // Its tax was decided when it was bought, and `STRIPE_TAX` may have changed since.
+    if (before.automatic_tax.enabled !== this.#taxed) update.automatic_tax = { enabled: this.#taxed };
     const { discount } = terms;
     if (discount === null) {
       if ((before.discounts ?? []).length > 0) update.discounts = '';
     } else if (!holdsDiscount(before, discount)) update.discounts = [{ coupon: await this.#coupon(discount) }];
     if (Object.keys(update).length === 0) return subscriptionRecord(before);
-    return subscriptionRecord(
-      await this.#stripe.post<StripeSubscription>(`/v1/subscriptions/${encodeURIComponent(id)}`, update),
-    );
+    const path = `/v1/subscriptions/${encodeURIComponent(id)}`;
+    try {
+      return subscriptionRecord(await this.#stripe.post<StripeSubscription>(path, update));
+    } catch (error) {
+      const { automatic_tax: tax, ...rest } = update;
+      if (tax === undefined || !(error instanceof StripeError) || error.refusal.code !== NO_TAX_LOCATION) throw error;
+      // Stripe can't tell the tax without a whole address. What it charges can't wait for one.
+      if (Object.keys(rest).length === 0) return subscriptionRecord(before);
+      return subscriptionRecord(await this.#stripe.post<StripeSubscription>(path, rest));
+    }
   }
 
   /**
@@ -549,6 +589,7 @@ export class StripeBilling implements BillingProvider {
   }
 
   /** The portal as we want it: the card, the address and the receipts. Tiers are changed with us. */
+  // Two made at once do no harm, so it needs no idempotency key, which would repeat a failure for a day.
   async #portalConfiguration(): Promise<string> {
     const known = await this.#stripe.list<{ id: string; metadata: Record<string, string> | null }>(
       '/v1/billing_portal/configurations',
@@ -556,20 +597,16 @@ export class StripeBilling implements BillingProvider {
     );
     const ours = known.find((candidate) => candidate.metadata?.[PORTAL.key] === PORTAL.version);
     if (ours !== undefined) return ours.id;
-    const made = await this.#stripe.post<{ id: string }>(
-      '/v1/billing_portal/configurations',
-      {
-        features: {
-          customer_update: { enabled: true, allowed_updates: ['address', 'email', 'name', 'tax_id'] },
-          invoice_history: { enabled: true },
-          payment_method_update: { enabled: true },
-          subscription_cancel: { enabled: false },
-          subscription_update: { enabled: false },
-        },
-        metadata: { [PORTAL.key]: PORTAL.version },
+    const made = await this.#stripe.post<{ id: string }>('/v1/billing_portal/configurations', {
+      features: {
+        customer_update: { enabled: true, allowed_updates: ['address', 'email', 'name', 'tax_id'] },
+        invoice_history: { enabled: true },
+        payment_method_update: { enabled: true },
+        subscription_cancel: { enabled: false },
+        subscription_update: { enabled: false },
       },
-      `portal:${PORTAL.version}`,
-    );
+      metadata: { [PORTAL.key]: PORTAL.version },
+    });
     return made.id;
   }
 
@@ -612,6 +649,15 @@ export class StripeBilling implements BillingProvider {
     await this.#stripe.get('/v1/prices', { limit: 1 });
   }
 
+  /** Whether Stripe adds the sales tax. */
+  get #taxed(): boolean {
+    return this.#settings.tax === true;
+  }
+
+  #now(): number {
+    return (this.#settings.now?.() ?? new Date()).getTime();
+  }
+
   #error(kind: 'invalid_request' | 'unavailable', message: string): VendorError {
     return new VendorError({ kind, adapter: STRIPE_ID, message: `${STRIPE_ID}: ${message}` });
   }
@@ -631,6 +677,11 @@ function sameTerms(price: StripePrice, item: SoldItem): boolean {
     (price.recurring?.interval_count ?? 1) === 1
   );
 }
+
+/** What makes an item another one to sell. */
+const termsOf = ({ amount, interval }: SoldItem): string => `${amount.amountMinor} ${amount.currency} ${interval}`;
+
+const isRefused = (error: unknown): boolean => error instanceof StripeError && error.kind === 'invalid_request';
 
 const couponPrefix = (discount: Pick<SaleDiscount, 'id'>): string => `voice_${discount.id}_`;
 

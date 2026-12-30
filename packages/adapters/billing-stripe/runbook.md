@@ -12,10 +12,26 @@ Stripe is the live payment provider. Set it up in test mode first (staging), the
    - `customer.subscription.updated`, `customer.subscription.deleted`
    - `refund.created`, `refund.updated`, `refund.failed`
    - `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`
-4. **Sales tax.** Only once the accountant says where to register: add the registrations in Stripe Tax, set the default tax category, then `STRIPE_TAX=on`. While it is off, no tax is added to any payment.
+4. **Sales tax.** Only once the accountant says where to register: add the registrations in Stripe Tax, set the default tax category, then `STRIPE_TAX=on`. While it is off, no tax is added to any payment. Switched on when there are paid plans already, it needs one more step (below).
 5. **Restart** the edge and the runner, and buy a pack with the test card `4242 4242 4242 4242`.
 
 Prices need no setting up: each is made in Stripe the first time it is sold.
+
+## Switch the sales tax on or off with paid plans running
+
+A plan that is already paid for keeps the tax setting it was bought with until something about it changes. After setting `STRIPE_TAX` and restarting, have Voice send all of them again, in the Voice database:
+
+```sql
+-- as voice_billing_platform
+update billing.subscriptions set terms_version = terms_version + 1
+where provider = 'stripe' and status <> 'ended';
+```
+
+`payments wait …` counts them under `terms` until each is sent. Compare a few in Stripe afterwards: "Automatic tax" is on, except for customers whose address Stripe can't place, who pay no tax until they correct it.
+
+## Refusals with `customer_tax_location_invalid`
+
+Stripe can't tell the sales tax, because the customer's address is missing or not whole. Purchases on a page ask for it. A charge of the card on file (an upgrade, extra numbers, an automatic top-up) is refused: ask the customer to correct the address under "Manage card and receipts", then try again.
 
 ## Everything fails with `auth`
 

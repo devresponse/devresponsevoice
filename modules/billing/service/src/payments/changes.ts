@@ -8,6 +8,7 @@
 // page for a day and is given up then. One whose answer never came is looked for and never charged again:
 // the person was told that it didn't work.
 
+import { ApiProblem } from '@devresponse/voice-api-kit';
 import { DomainError, type Money, type OrgId, type OrgTransaction } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { ensureCatalog } from '../catalog/apply.ts';
@@ -18,7 +19,7 @@ import { type BillingTransaction, scoped } from '../tables.ts';
 import { savedCustomer } from './customers.ts';
 import { askProvider, type OpenProvider, type PaymentDeps, reachableProvider } from './deps.ts';
 import { changeOrder, insertOrder, type OrderRow, selectOrder } from './orders.ts';
-import { lookAt, orderDescription, settleCharge } from './settle.ts';
+import { orderDescription, settleCharge } from './settle.ts';
 import {
   changeAccount,
   changeSubscription,
@@ -33,7 +34,7 @@ import { salesTax } from './tax.ts';
 
 /** How far a provider's clock may be from ours when we look for a charge by its time. */
 const CLOCK_SLACK_MS = 5 * 60_000;
-/** An upgrade the provider has heard nothing of after this long was never charged. */
+/** A charge the provider has heard nothing of after this long, or has only begun, was never made. */
 const UNANSWERED_MS = 15 * 60_000;
 
 // What a change would do -------------------------------------------------------------------------------
@@ -213,6 +214,7 @@ export function chargeChange(deps: PaymentDeps, provider: OpenProvider, order: O
       description,
       amount,
       tax: await salesTax(deps, provider, orgId, amount),
+      startedBy: 'customer',
     });
     await settleCharge(deps, provider, charge);
     const after = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => selectOrder(db, orgId, order.id)));
@@ -245,8 +247,9 @@ export async function dropChanges(deps: PaymentDeps, orgId: OrgId): Promise<void
 
 /**
  * Finds what became of an order that charges the card on file: an upgrade, extra numbers, an automatic
- * top-up, or a renewal of ours. With `drop`, or once its time is over, an unpaid one is given up. `waits`: the provider
- * may still be busy with it.
+ * top-up, or a renewal of ours. With `drop`, or once its time is over, an unpaid one is given up, and so is
+ * one that was begun and never made: whoever still wants it makes a new order. `waits`: the provider may
+ * still be busy with it.
  */
 export async function lookAtCardOrder(
   deps: PaymentDeps,
@@ -277,13 +280,27 @@ export async function lookAtCardOrder(
       return 'settled';
     }
   }
-  await lookAt(deps, provider, { kind: 'charge', id: chargeId });
+  const charge = await provider.read({ kind: 'charge', id: chargeId });
+  if (charge?.kind === 'charge') await settleCharge(deps, provider, charge);
   const row = await withOrg(deps.db, order.org_id, (tx) => scoped(tx, (db) => selectOrder(db, order.org_id, order.id)));
   if (row === undefined || (row.status !== 'open' && row.status !== 'failed')) return 'settled';
-  if (options.drop !== true && (row.expires_at === null || row.expires_at > now)) return 'waits';
-  await withOrg(deps.db, order.org_id, (tx) =>
-    scoped(tx, (db) => changeOrder(db, row, { reason: options.drop === true ? 'replaced' : 'not_paid' })),
-  );
+  const unmade =
+    charge?.kind === 'charge' &&
+    charge.status === 'draft' &&
+    row.status === 'open' &&
+    now.getTime() >= row.created_at.getTime() + UNANSWERED_MS;
+  const isOver = unmade || (row.expires_at !== null && row.expires_at <= now);
+  if (options.drop !== true && !isOver) return 'waits';
+  const reason =
+    options.drop === true || row.reason === 'replaced' ? 'replaced' : unmade ? 'never_charged' : 'not_paid';
+  await withOrg(deps.db, order.org_id, (tx) => scoped(tx, (db) => changeOrder(db, row, { reason })));
+  if (charge === null) {
+    // Somebody deleted it there, so nobody can pay it any more.
+    await withOrg(deps.db, order.org_id, (tx) =>
+      scoped(tx, (db) => changeOrder(db, row, { status: 'canceled', reason, next_look_at: null })),
+    );
+    return 'settled';
+  }
   // Paid a moment ago after all: then it is carried out instead.
   await settleCharge(deps, provider, await provider.giveUp(chargeId));
   return 'settled';
@@ -302,7 +319,21 @@ export async function cancelPlan(deps: PaymentDeps, orgId: OrgId): Promise<void>
     await askProvider(deps.logger, () => endSubscription(deps, row, { reason: 'canceled', refund: null, by: null }));
     return;
   }
-  await dropChanges(deps, orgId);
+  try {
+    await dropChanges(deps, orgId);
+  } catch (error) {
+    // An upgrade that can't be given up now, or whose answer isn't there yet, keeps nobody from canceling:
+    // the job gives it up, and one that turns out paid goes to an operator.
+    if (!(error instanceof DomainError) && !(error instanceof ApiProblem)) throw error;
+    await withOrg(deps.db, orgId, (tx) =>
+      scoped(tx, async (db) => {
+        const now = deps.now();
+        for (const order of await openChanges(db, orgId)) {
+          await changeOrder(db, order, { reason: 'replaced', expires_at: now, next_look_at: now });
+        }
+      }),
+    );
+  }
   const id = await withOrg(deps.db, orgId, (tx) => cancelAtEnd(deps, tx));
   if (id !== null) await sendTermsSoon(deps, orgId, id);
 }

@@ -35,24 +35,81 @@ async function ask(request: Request): Promise<void> {
   else await answer.arrayBuffer();
 }
 
-billingProviderContract('stripe (requests checked by stripe-mock)', {
-  skip: ['failures'],
-  create: () => {
-    const vendor = new FakeStripe({ secretKey, webhookSecret });
-    const subject = createStripeBilling({
+function setup() {
+  const vendor = new FakeStripe({ secretKey, webhookSecret });
+  const using = (tax: boolean) =>
+    createStripeBilling({
       secretKey: new Secret(secretKey),
       webhookSecret: new Secret(webhookSecret),
-      tax: true,
+      tax,
       fetch: async (request) => {
         await ask(request.clone());
         return vendor.fetch(request);
       },
     });
-    return { subject, driver: vendor };
+  return { vendor, using };
+}
+
+billingProviderContract('stripe (requests checked by stripe-mock)', {
+  skip: ['failures'],
+  create: () => {
+    const { vendor, using } = setup();
+    return { subject: using(true), driver: vendor };
   },
 });
 
 describe('Stripe’s specification', () => {
+  it('has the requests that follow a failure or a change of settings', async () => {
+    const { vendor, using } = setup();
+    const stripe = using(false);
+    const customerId = await stripe.saveCustomer({
+      customerId: null,
+      orgId: 'org_1',
+      name: 'Example',
+      email: 'billing@example.com',
+    });
+    const cad = (amountMinor: number) => ({ amountMinor, currency: 'CAD' as const });
+    const month = { id: 'starter-month@1', name: 'Starter', interval: 'month' as const, amount: cad(3_700) };
+    // The page is looked for, and opened again.
+    vendor.failOn({ method: 'POST', path: /\/checkout\/sessions$/, status: 500 });
+    const { checkoutId } = await stripe.checkout({
+      orderId: 'order_1',
+      orgId: 'org_1',
+      customerId,
+      lines: [{ item: month, quantity: 1 }],
+      discount: null,
+      tax: null,
+      keepCard: true,
+      returnUrl: 'https://example.com/back',
+      cancelUrl: 'https://example.com/cancel',
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    vendor.pay(checkoutId);
+    const page = await stripe.read({ kind: 'checkout', id: checkoutId });
+    const subscriptionId = page?.kind === 'checkout' ? page.subscriptionId : null;
+    // The sales tax was switched on since.
+    const terms = { lines: [{ item: month, quantity: 1 }], cancel: false, paused: false, discount: null };
+    await using(true).renewals.set(subscriptionId ?? '', terms);
+    // A draft is deleted.
+    vendor.failOn({ method: 'POST', path: /\/finalize$/, status: 429 });
+    const broken = await stripe
+      .charge({
+        orderId: 'order_2',
+        orgId: 'org_1',
+        customerId,
+        description: 'Upgrade',
+        amount: cad(5_000),
+        tax: null,
+        startedBy: 'customer',
+      })
+      .catch(() => null);
+    expect(broken).toBeNull();
+    const all = await stripe.charges(new Date(0), new Date('2100-01-01T00:00:00Z'));
+    await stripe.giveUp(all.find((charge) => charge.orderId === 'order_2')?.id ?? '');
+    expect([...seen]).toContain('DELETE /v1/invoices/…');
+    expect([...seen]).toContain('GET /v1/checkout/sessions');
+  });
+
   it('has every request the adapter sends', () => {
     expect([...refused]).toEqual([]);
     expect(seen.size).toBeGreaterThan(25);

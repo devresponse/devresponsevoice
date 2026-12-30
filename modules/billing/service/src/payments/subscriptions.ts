@@ -9,6 +9,7 @@
 import {
   BILLING_LIMITS,
   BILLING_PAYMENTS,
+  DomainError,
   isVendorError,
   type OrgId,
   type OrgTransaction,
@@ -542,7 +543,29 @@ const cardNoticeKey = (now: Date) => {
 /** `isSuspended` (account.ts) in SQL, for an organization that isn't deleted. */
 const IS_SUSPENDED = sql<boolean>`(o.operator_suspended_at is not null or o.kit_status = 'suspended')`;
 
-export type PlanLook = 'ended' | 'paused' | 'resumed' | 'moved_to_free' | 'reminded' | 'late' | 'nothing';
+/** Whether nobody has paid for it for so long that it ends for good. */
+export const isGivenUp = ({ late_since: since }: Pick<SubscriptionRow, 'late_since'>, now: Date): boolean =>
+  since !== null && since.getTime() + BILLING_PAYMENTS.LATE_ENDS_DAYS * DAY_MS <= now.getTime();
+
+export type PlanLook =
+  | 'ended'
+  | 'paused'
+  | 'resumed'
+  | 'moved_to_free'
+  | 'reminded'
+  | 'late'
+  /** It ends once it is known what became of a charge that is being made. */
+  | 'waits'
+  | 'nothing';
+
+const endedOrWaits = (deps: PaymentDeps, row: SubscriptionRow, end: AskedEnd): Promise<'ended' | 'waits'> =>
+  endSubscription(deps, row, end).then(
+    () => 'ended',
+    (error: unknown) => {
+      if (error instanceof DomainError && error.code === 'conflict') return 'waits';
+      throw error;
+    },
+  );
 
 /**
  * Sends the reminder that is due, moves the account to Free, pauses the renewals of a suspended
@@ -571,20 +594,16 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
   if (row !== undefined) {
     if (lost !== undefined) {
       const refund = 'The business left this organization';
-      await endSubscription(deps, row, { reason: 'claim_lost', refund, by: null });
-      return 'ended';
+      return endedOrWaits(deps, row, { reason: 'claim_lost', refund, by: null });
     }
     if (org.kit_status === 'deleted') {
-      await endSubscription(deps, row, { reason: 'deleted', refund: null, by: null });
-      return 'ended';
+      return endedOrWaits(deps, row, { reason: 'deleted', refund: null, by: null });
     }
-    const unpaid =
-      row.late_since !== null && row.late_since.getTime() + BILLING_PAYMENTS.LATE_ENDS_DAYS * DAY_MS <= now.getTime();
+    const unpaid = isGivenUp(row, now);
     const ranOut = account.state === 'canceled' && account.paidThrough !== null && account.paidThrough <= now;
     if (unpaid || ranOut) {
       // Also when the provider was told to end it by itself: one that never heard so would charge again.
-      await endSubscription(deps, row, { reason: unpaid ? 'unpaid' : 'canceled', refund: null, by: null });
-      return 'ended';
+      return endedOrWaits(deps, row, { reason: unpaid ? 'unpaid' : 'canceled', refund: null, by: null });
     }
     const pause = isSuspended(org) && !row.cancel_at_end;
     if (pause !== (row.paused_at !== null)) {

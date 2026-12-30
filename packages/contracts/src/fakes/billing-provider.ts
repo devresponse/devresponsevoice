@@ -115,6 +115,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
   readonly #settled = new Set<string>();
   #messages: ProviderMessage[] = [];
   #failures: VendorFailureKind[] = [];
+  #breaksOff = 0;
   #card: CardAnswer = 'paid';
   #count = 0;
 
@@ -210,6 +211,10 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
   async giveUp(chargeId: string): Promise<ChargeRecord> {
     this.#start();
     const charge = this.#found(this.#charges.get(chargeId), 'charge');
+    if (charge.status === 'draft') {
+      this.#charges.delete(chargeId);
+      return { ...charge, status: 'void' };
+    }
     if (charge.status !== 'paid' && charge.status !== 'void') this.#void(charge);
     return { ...charge };
   }
@@ -219,8 +224,14 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     const customer = this.#customer(request.customerId);
     if (this.salesTax !== (request.tax === null)) throw this.#error('invalid_request', 'who works out the tax?');
     const earlier = [...this.#charges.values()].find((charge) => charge.orderId === request.orderId);
-    if (earlier !== undefined) return { ...earlier };
-    const charge = this.#newCharge(request.customerId, request.amount, request.tax, { orderId: request.orderId });
+    if (earlier !== undefined && earlier.status !== 'draft') return { ...earlier };
+    const { customerId, amount, tax, orderId } = request;
+    const charge = earlier ?? this.#newCharge(customerId, amount, tax, { orderId });
+    if (this.#breaksOff > 0) {
+      this.#breaksOff -= 1;
+      this.#tell('charge', charge.id);
+      throw this.#error('unavailable', 'the charge was begun and not made');
+    }
     return this.#try(charge, customer.card ? this.#card : 'card');
   }
 
@@ -326,6 +337,11 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
   /** Makes the next call fail the way `kind` names. */
   failNext(kind: VendorFailureKind): void {
     this.#failures.push(kind);
+  }
+
+  /** The next `charge` fails after it was begun, as when a provider needs several requests for one. */
+  breakOff(times = 1): void {
+    this.#breaksOff = times;
   }
 
   /** What the bank answers from now on when a card is charged. */
@@ -529,7 +545,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
       orderId: of.orderId ?? null,
       subscriptionId: of.subscriptionId ?? null,
       customerId,
-      status: 'waiting',
+      status: of.orderId == null ? 'waiting' : 'draft',
       amount: { ...amount },
       tax: tax ?? { ...amount, amountMinor: Math.round((amount.amountMinor * percent) / 100) },
       paymentId: null,

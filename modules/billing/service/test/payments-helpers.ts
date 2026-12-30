@@ -296,6 +296,25 @@ export class Shop {
     return this.run(rollCyclesJob, paymentsJob, plansDueJob, topUpsJob);
   }
 
+  /** This many credits are left, all of them the plan's of this month. */
+  leaveCredits(credits: number) {
+    return this.read(ORG, async (db) => {
+      await db.updateTable('billing.credit_lots').set({ remaining: 0 }).execute();
+      const plan = await db
+        .selectFrom('billing.credit_lots')
+        .select('id')
+        .where('kind', '=', 'plan')
+        .orderBy('starts_at', 'desc')
+        .limit(1)
+        .executeTakeFirstOrThrow();
+      await db
+        .updateTable('billing.credit_lots')
+        .set({ remaining: credits * 1_000 })
+        .where('id', '=', plan.id)
+        .execute();
+    });
+  }
+
   /** The subjects of the emails sent so far. */
   async mails(): Promise<string[]> {
     await this.run(emailNoticesJob);

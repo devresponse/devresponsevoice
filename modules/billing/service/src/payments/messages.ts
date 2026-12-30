@@ -11,11 +11,11 @@ import { type Kysely, sql } from 'kysely';
 import { z } from 'zod';
 import { scoped } from '../tables.ts';
 import { lookAtCardOrder } from './changes.ts';
-import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
+import { holdingProvider, isRefusal, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { endThere } from './moves.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
 import { lookAtRefund } from './refunds.ts';
-import { isOurs, renew } from './renewals.ts';
+import { isOurs, renew, renewalImpossible } from './renewals.ts';
 import { lookAt } from './settle.ts';
 import { changeSubscription, sendTerms, subscriptionById } from './subscriptions.ts';
 
@@ -26,6 +26,8 @@ const DAY_MS = 24 * HOUR_MS;
 export const PAYMENTS_PER_RUN = 1_000;
 /** What has waited this long without an answer is told to an operator. */
 export const PAYMENTS_OVERDUE_MS = HOUR_MS;
+/** The same for a renewal, which a provider charges an hour or two after the period's end. */
+export const RENEWALS_OVERDUE_MS = 6 * HOUR_MS;
 /** How long past its end a page may still be waiting for a slow payment. */
 const SLOW_PAYMENT_MS = 3 * DAY_MS;
 
@@ -212,6 +214,7 @@ async function lookAtSubscription(deps: PaymentDeps, orgId: OrgId, id: string): 
     }
     return 'done';
   } catch (error) {
+    if (row.due && isRefusal(error)) await renewalImpossible(deps, orgId, id);
     return noAnswer(deps, error, { subscription_id: id });
   }
 }
@@ -301,7 +304,9 @@ export async function paymentsDue(
 export async function paymentsStuck(
   db: Kysely<VoiceDatabase>,
   now: Date,
-): Promise<{ messages: number; terms: number; ends: number; refunds: number; review: number; paid_twice: number }> {
+): Promise<
+  Record<'messages' | 'terms' | 'ends' | 'refunds' | 'review' | 'paid_twice' | 'orders' | 'renewals', number>
+> {
   const before = new Date(now.getTime() - PAYMENTS_OVERDUE_MS);
   return withPlatform(db, (tx) =>
     scoped(tx, async (trx) => {
@@ -347,6 +352,29 @@ export async function paymentsStuck(
             .selectFrom('billing.orders')
             .select((eb) => eb.fn.countAll<string>().as('count'))
             .where('status', '=', 'review'),
+        ),
+        // Charges to a card on file that are neither made nor given up.
+        orders: await count(
+          trx
+            .selectFrom('billing.orders')
+            .select((eb) => eb.fn.countAll<string>().as('count'))
+            .where('kind', 'in', ['upgrade', 'extra_number', 'top_up', 'renewal'])
+            .where((eb) =>
+              eb.or([
+                eb.and([eb('status', '=', 'open'), eb('created_at', '<=', before)]),
+                eb.and([eb('status', '=', 'failed'), eb('expires_at', '<=', before)]),
+              ]),
+            ),
+        ),
+        // Plans whose paid time is over and whose renewal is neither paid nor refused.
+        renewals: await count(
+          trx
+            .selectFrom('billing.subscriptions')
+            .select((eb) => eb.fn.countAll<string>().as('count'))
+            .where('status', '=', 'active')
+            .where('cancel_at_end', '=', false)
+            .where('paused_at', 'is', null)
+            .where('period_end', '<=', new Date(now.getTime() - RENEWALS_OVERDUE_MS)),
         ),
         // A second payment of an order that was carried out for the first, and that nobody has paid back.
         paid_twice: await count(

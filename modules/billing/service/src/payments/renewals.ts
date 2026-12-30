@@ -24,10 +24,11 @@ import { lookAtCardOrder } from './changes.ts';
 import { knownCustomer, savedCustomer } from './customers.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { insertOrder, type OrderRow } from './orders.ts';
-import { orderDescription, settleCharge } from './settle.ts';
+import { orderDescription, renewalFailed, settleCharge } from './settle.ts';
 import {
   changeSubscription,
   chargeOf,
+  isGivenUp,
   isLeft,
   nextTerms,
   type SubscriptionRow,
@@ -164,8 +165,9 @@ async function decide(
   }
   const earlier = await openRenewal(db, orgId);
   if (earlier !== undefined) return { settle: earlier };
-  // A canceled one ends by itself, and a suspended organization pays nothing until it is back.
-  if (row.cancel_at_end || row.paused_at !== null || effect.suspended) return 'nothing';
+  // A canceled one ends by itself, and so does one that nobody has paid for so long. A suspended organization
+  // pays nothing until it is back.
+  if (row.cancel_at_end || isGivenUp(row, now) || row.paused_at !== null || effect.suspended) return 'nothing';
   const { catalog } = deps.limits;
   const terms = nextTerms(row);
   const { amount } = await chargeOf(db, catalog, row, terms);
@@ -203,9 +205,28 @@ async function charge(
     description,
     amount,
     tax: await salesTax(deps, provider, orgId, amount),
+    startedBy: 'renewal',
   });
   await settleCharge(deps, provider, made);
   return made.status === 'waiting' ? 'waits' : 'done';
+}
+
+/**
+ * The provider refuses the renewal itself, not the card: the customer is gone there, or it can't work out the
+ * tax. It is asked again each hour, and an operator is told each time. After a day the payment counts as
+ * late, as for a refused card: nobody stays on a tier that nothing is paid for.
+ */
+export async function renewalImpossible(deps: PaymentDeps, orgId: OrgId, id: string): Promise<void> {
+  const isDue = await withOrg(deps.db, orgId, async (tx) => {
+    const before = await deps.limits.snapshot(tx, { lock: true });
+    const row = await scoped(tx, (db) => subscriptionById(db, orgId, id));
+    if (row === undefined || row.status === 'ended' || row.cancel_at_end || row.paused_at !== null) return false;
+    if (row.period_end > before.now) return false;
+    const stopped = row.period_end.getTime() + BILLING_PAYMENTS.RENEWAL_STOPPED_MS <= before.now.getTime();
+    if (stopped) await renewalFailed(deps, tx, before, row);
+    return true;
+  });
+  if (isDue) deps.logger.error("a renewal can't be charged", { alert: 'billing', org_id: orgId, subscription_id: id });
 }
 
 /** The owner opened the page for the card while a payment is late: the card is tried once they had time to change it. */

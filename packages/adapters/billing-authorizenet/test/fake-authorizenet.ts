@@ -29,6 +29,12 @@ const PARTS: Readonly<Record<string, readonly string[]>> = {
     'customer',
     'customerProfileId',
   ],
+  deleteCustomerPaymentProfileRequest: [
+    'merchantAuthentication',
+    'refId',
+    'customerProfileId',
+    'customerPaymentProfileId',
+  ],
   getTransactionListForCustomerRequest: [
     'merchantAuthentication',
     'refId',
@@ -245,6 +251,13 @@ export class FakeAuthorizeNet implements BillingProviderDriver {
       }
       case 'createCustomerProfileFromTransactionRequest':
         return this.#saveCard(parts);
+      case 'deleteCustomerPaymentProfileRequest': {
+        const customer = this.#customer(parts.customerProfileId);
+        const card = customer.cards.findIndex((one) => one.id === parts.customerPaymentProfileId);
+        if (card === -1) throw new Refused('E00040', 'The record cannot be found.');
+        customer.cards.splice(card, 1);
+        return {};
+      }
       case 'getHostedPaymentPageRequest':
         return { token: this.#newToken(this.#sellable(parts.transactionRequest), parts.transactionRequest) };
       case 'getHostedProfilePageRequest':
@@ -312,6 +325,7 @@ export class FakeAuthorizeNet implements BillingProviderDriver {
     const digits = this.#transaction(transId).payment.creditCard.cardNumber.slice(-4);
     const known = customer.cards.find((card) => card.digits === digits);
     if (known !== undefined) throw new Refused('E00039', 'A duplicate customer payment profile already exists.');
+    if (customer.cards.length >= 10) throw new Refused('E00042', 'You cannot add more than 10 payment profiles.');
     const id = this.#newId();
     customer.cards.push({ id, digits });
     return { customerProfileId, customerPaymentProfileIdList: [id] };
@@ -434,15 +448,15 @@ export class FakeAuthorizeNet implements BillingProviderDriver {
       refTransId: paid.transId,
       submitTimeUTC: this.#now().toISOString(),
       transactionType: 'refundTransaction',
-      transactionStatus: 'refundPendingSettlement',
-      responseCode: 1,
+      transactionStatus: this.holds ? 'FDSPendingReview' : 'refundPendingSettlement',
+      responseCode: this.holds ? 4 : 1,
       order: { ...request.order },
       authAmount: Number(request.amount),
       settleAmount: Number(request.amount),
       payment: paid.payment,
     });
     this.#tell('payment.refund.created', transId);
-    return { transactionResponse: { responseCode: '1', transId } };
+    return { transactionResponse: { responseCode: this.holds ? '4' : '1', transId } };
   }
 
   // The provider's side ---------------------------------------------------------------------------------------
