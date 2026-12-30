@@ -315,6 +315,14 @@ ${voiceLines('alerts', false)}
 
 # Optional: the model of the LLM jobs' fallback, Anthropic (its key goes in the secrets file).
 ${voiceLines('llm-fallback', false)}
+
+# Optional: payments with Stripe (the guide, "Payments and other products"): on once Stripe Tax is set
+# up there. The two keys go in the secrets file. Empty, nothing can be bought.
+${voiceLines('payments', false)}
+
+# Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma
+# separated. Their servers may open a Voice account for a business they verified.
+${voiceLines('products', false)}
 `;
 
 export const SECRETS_TEMPLATE = `# Secrets for the prototype deployment. Never commit this file (.gitignore keeps .env.* out).
@@ -340,6 +348,9 @@ ${voiceLines('email-fallback', true)}
 
 # Optional: the LLM jobs' fallback, an Anthropic API key.
 ${voiceLines('llm-fallback', true)}
+
+# Optional: payments: Stripe's secret key, a test one (sk_test_...), and its webhook endpoint's secret.
+${voiceLines('payments', true)}
 
 # Made by \`up\` on its first run, and kept here so a later run sets the same values. Leave them.
 `;
@@ -1821,6 +1832,8 @@ export class Deployment {
         ...(v.OBSERVABILITY_PAGE_EMAILS ? [`pages to ${v.OBSERVABILITY_PAGE_EMAILS}`] : []),
         ...(v.OBSERVABILITY_DIGEST_EMAILS ? [`the digest to ${v.OBSERVABILITY_DIGEST_EMAILS}`] : []),
       ].join('; '),
+      payments: `on, ${v.STRIPE_SECRET_KEY?.includes('_live_') ? 'WITH REAL MONEY' : 'in test mode'}`,
+      products: `for the organizations ${v.VOICE_PRODUCT_ORG_IDS}`,
     };
     const off: Record<VoicePart, string> = {
       storage: 'off, so uploads, documents, greetings and recordings fail, and so does every deletion (R2_*)',
@@ -1829,6 +1842,8 @@ export class Deployment {
       'email-fallback': 'off (POSTMARK_*)',
       'llm-fallback': 'off (ANTHROPIC_API_KEY)',
       alerts: 'off (OBSERVABILITY_PAGE_EMAILS, OBSERVABILITY_DIGEST_EMAILS)',
+      payments: 'off, so nothing can be bought (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET)',
+      products: 'off (VOICE_PRODUCT_ORG_IDS)',
     };
     for (const part of Object.keys(VOICE_PARTS) as VoicePart[]) {
       const given = VOICE_SETTINGS.some((s) => s.part === part && v[s.name] !== undefined);

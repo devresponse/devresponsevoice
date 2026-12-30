@@ -642,6 +642,10 @@ const VOICE_FILE_SETTINGS = [
   'ANTHROPIC_API_KEY',
   'OBSERVABILITY_PAGE_EMAILS',
   'OBSERVABILITY_DIGEST_EMAILS',
+  'STRIPE_TAX',
+  'STRIPE_SECRET_KEY',
+  'STRIPE_WEBHOOK_SECRET',
+  'VOICE_PRODUCT_ORG_IDS',
 ];
 /** An R2 account ID in the form Cloudflare gives one (32 hexadecimal characters): made up. */
 const R2_ACCOUNT = '0123456789abcdef0123456789abcdef';
@@ -2440,6 +2444,8 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
     'SES_SECRET_ACCESS_KEY',
     'POSTMARK_SERVER_TOKEN',
     'ANTHROPIC_API_KEY',
+    'STRIPE_SECRET_KEY',
+    'STRIPE_WEBHOOK_SECRET',
   ];
   const STORAGE_NAMES = [
     'R2_ACCOUNT_ID',

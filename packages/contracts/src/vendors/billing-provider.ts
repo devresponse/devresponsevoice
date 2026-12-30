@@ -143,7 +143,7 @@ export interface CheckoutRecord {
   /** `paid`: the money is there, or nothing was due. `open` also while a slow payment is on its way. */
   status: 'open' | 'paid' | 'expired';
   customerId: string | null;
-  /** What it charged; null until then, and when nothing was due. */
+  /** What it charged; null until then. When nothing was due, some providers have a charge of nothing. */
   chargeId: string | null;
   /** The subscription it started, at a provider with `renewals`. */
   subscriptionId: string | null;
@@ -256,7 +256,10 @@ export interface ProviderRenewals {
    * period is of another length.
    */
   set(subscriptionId: string, terms: RenewalTerms): Promise<SubscriptionRecord>;
-  /** Ends it now. Gives no money back: `refund` does. One that has ended already stays as it is. */
+  /**
+   * Ends it now, and gives up what it still owes. Gives no money back: `refund` does. One that has ended
+   * already stays as it is.
+   */
   end(subscriptionId: string): Promise<void>;
   /** Tries a renewal's charge that is `waiting` now, instead of when the provider would have. */
   collect(chargeId: string): Promise<ChargeRecord>;
@@ -285,10 +288,19 @@ export interface BillingProvider {
   checkout(request: CheckoutRequest): Promise<CheckoutPage>;
 
   /**
+   * Closes a page nobody paid on, so it can't be paid any more: another purchase took its place. One that
+   * is paid or expired stays as it is, and a provider that can't close a page leaves it to expire.
+   */
+  closeCheckout(checkoutId: string): Promise<void>;
+
+  /**
    * Charges the customer's saved card now, with nobody present. A refused charge isn't an error: it comes
    * back `failed`, with `payUrl` where the customer can pay it by hand. No card on file is `failed` too.
    */
   charge(request: ChargeRequest): Promise<ChargeRecord>;
+
+  /** Gives up a charge that isn't paid, so nobody can pay it any more: `void`. A paid one stays paid. */
+  giveUp(chargeId: string): Promise<ChargeRecord>;
 
   refund(request: RefundRequest): Promise<RefundRecord>;
 

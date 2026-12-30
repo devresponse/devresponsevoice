@@ -99,6 +99,7 @@ const FIRST_BINDINGS: Readonly<Record<string, string>> = {
   'search.index': 'postgres',
   storage: 'r2',
   'document.extraction': 'local',
+  payments: 'stripe',
 };
 
 async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
@@ -160,7 +161,10 @@ describe('composeServices', () => {
         ),
       );
       expect(Object.fromEntries(bound.map((row) => [row.dependency, row.active]))).toEqual(FIRST_BINDINGS);
-      expect(bound.filter((row) => row.mode === 'manual').map((row) => row.dependency)).toEqual(['carrier.numbers']);
+      expect(bound.filter((row) => row.mode === 'manual').map((row) => row.dependency)).toEqual([
+        'carrier.numbers',
+        'payments',
+      ]);
       for (const [dependency, active] of Object.entries(FIRST_BINDINGS)) {
         const adapter = composed.services.adapters.adapterFor(dependency as Dependency) as { id?: unknown };
         if (typeof adapter.id === 'string') expect([dependency, adapter.id]).toEqual([dependency, active]);

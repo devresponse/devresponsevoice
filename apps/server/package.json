@@ -15,6 +15,7 @@
     "openapi:check": "bun src/openapi-check.ts"
   },
   "dependencies": {
+    "@devresponse/voice-adapter-billing-stripe": "workspace:*",
     "@devresponse/voice-adapter-carrier-twilio": "workspace:*",
     "@devresponse/voice-adapter-email-postmark": "workspace:*",
     "@devresponse/voice-adapter-email-resend": "workspace:*",
