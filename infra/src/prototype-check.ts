@@ -122,8 +122,9 @@ async function main(): Promise<number> {
     const connection = await kitConnect(fetch, KIT, CHECK_ADMIN_EMAIL, kept['kit-migrate.SEED_ADMIN_PASSWORD'] ?? '');
     if (!connection.client) throw new Error('the kit made no platform client for Voice');
     ok(`kit: admin signed in, organization ${connection.organizationId}, platform client registered`);
-    // A kit from before plans were roles knows no such client; Voice then sends it nothing.
-    ok(`kit: ${connection.plansClient === null ? 'takes no client for plans' : 'client for plans registered'}`);
+    // Without it Voice's billing can't tell the kit which plan an organization has (KIT_PLANS_CLIENT_ID).
+    if (!connection.plansClient) failures.push("the kit made no client for the plans of Voice's billing");
+    else ok('kit: client for plans registered');
 
     // As `connect` does on Railway: the three that read the connection start again with it.
     layout(connectedValues(kept, connection.organizationId, connection.client, connection.plansClient));
