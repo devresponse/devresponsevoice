@@ -21,6 +21,7 @@ import { ME_ROUTES } from './v1/me.ts';
 import { ORG_ROUTES } from './v1/org.ts';
 import { OUTBOUND_ROUTES } from './v1/outbound.ts';
 import { PRODUCT_HOLD_ROUTES } from './v1/product-holds.ts';
+import { QR_ROUTES } from './v1/qr.ts';
 import { SMS_ROUTES } from './v1/sms.ts';
 
 export * as opsBilling from './ops/billing.ts';
@@ -41,6 +42,7 @@ export * as me from './v1/me.ts';
 export * as org from './v1/org.ts';
 export * as outbound from './v1/outbound.ts';
 export * as productHolds from './v1/product-holds.ts';
+export * as qr from './v1/qr.ts';
 export * as sms from './v1/sms.ts';
 
 /** Every route of API version 1, `/v1` first, then `/v1/ops`. */
@@ -56,6 +58,7 @@ export const ROUTE_CATALOG: readonly RouteConfig[] = [
   ...CODE_MESSAGE_ROUTES,
   ...INBOX_ROUTES,
   ...CHAT_ROUTES,
+  ...QR_ROUTES,
   ...SMS_ROUTES,
   ...EMAIL_ROUTES,
   ...BILLING_ROUTES,

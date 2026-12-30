@@ -9,6 +9,7 @@ import type { EmailTables } from './email.ts';
 import type { InboxTables } from './inbox.ts';
 import type { KnowledgeTables } from './knowledge.ts';
 import type { OpsTables } from './ops.ts';
+import type { QrTables } from './qr.ts';
 import type { SmsTables } from './sms.ts';
 import type { VoiceSchemaTables } from './voice.ts';
 import type { WebhooksTables } from './webhooks.ts';
@@ -22,6 +23,7 @@ export type * from './email.ts';
 export type * from './inbox.ts';
 export type * from './knowledge.ts';
 export type * from './ops.ts';
+export type * from './qr.ts';
 export type * from './sms.ts';
 export type * from './voice.ts';
 export type * from './webhooks.ts';
@@ -37,6 +39,7 @@ export const MODULE_NAMES = [
   'inbox',
   'knowledge',
   'ops',
+  'qr',
   'sms',
   'webhooks',
 ] as const;
@@ -51,6 +54,7 @@ export type AllTables = AppointmentsTables &
   InboxTables &
   KnowledgeTables &
   OpsTables &
+  QrTables &
   SmsTables &
   WebhooksTables &
   VoiceSchemaTables;

@@ -176,12 +176,20 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: 'get_chat_setup',
-    title: "Read the chat's setup",
+    title: "Read the chat's setup and the QR codes",
     description:
-      'Reads the chat windows for websites, with the key their web page uses, and the connected messaging apps. Without steps it reads both.',
+      'Reads the chat windows for websites, with the key their web page uses, and the connected messaging apps. Also reads the QR codes: where each leads, how it is printed and how often it was scanned (listQrCodes), and the public business page they can open (getQrSettings). Without steps it reads the chat windows, the apps and the codes. Codes are printed from the Voice UI (/app/voice/qr-codes).',
     kind: 'read',
-    actions: ['listChatWidgets', 'getChatWidget', 'listChatChannels', 'getChatChannel'],
-    defaults: [{ action: 'listChatWidgets' }, { action: 'listChatChannels' }],
+    actions: [
+      'listChatWidgets',
+      'getChatWidget',
+      'listChatChannels',
+      'getChatChannel',
+      'listQrCodes',
+      'getQrCode',
+      'getQrSettings',
+    ],
+    defaults: [{ action: 'listChatWidgets' }, { action: 'listChatChannels' }, { action: 'listQrCodes' }],
   },
   {
     name: 'get_connections',
@@ -361,6 +369,14 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     actions: ['createChatWidget', 'patchChatWidget', 'patchChatChannel'],
   },
   {
+    name: 'save_qr_code',
+    title: 'Create or change a QR code',
+    description:
+      'Creates a QR code that opens a website or the public business page, changes where one leads, how it is printed or whether it works, or sets the public business page (patchQrSettings). A change also reaches codes that are printed already.',
+    kind: 'write',
+    actions: ['createQrCode', 'patchQrCode', 'patchQrSettings'],
+  },
+  {
     name: 'schedule_call',
     title: 'Plan or cancel an outbound call',
     description:
@@ -404,7 +420,7 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     name: 'delete_record',
     title: 'Delete something for good',
     description:
-      'Deletes one thing for good: an appointment, staff member, contact, service, document, agent, call, chat, webhook, vendor key, phone number or inbox label. It always shows what would be deleted first and asks for confirmation.',
+      'Deletes one thing for good: an appointment, staff member, contact, service, document, agent, call, chat, webhook, vendor key, phone number, inbox label or QR code. It always shows what would be deleted first and asks for confirmation.',
     kind: 'delete',
     actions: [
       'deleteAppointment',
@@ -424,6 +440,7 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
       'releaseNumber',
       'deleteCredential',
       'deleteInboxLabel',
+      'deleteQrCode',
     ],
   },
 ];

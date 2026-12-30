@@ -316,6 +316,12 @@
       "kind": "domain"
     },
     {
+      "path": "modules/qr/service",
+      "name": "@devresponse/voice-qr-service",
+      "owner": "W2-QR",
+      "kind": "domain"
+    },
+    {
       "path": "modules/sms/service",
       "name": "@devresponse/voice-sms-service",
       "owner": "W2-SMS",

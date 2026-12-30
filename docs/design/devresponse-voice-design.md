@@ -47,6 +47,7 @@ Items marked *(verify)* are vendor behaviour taken from vendor documentation. Ph
 19. [To verify in phase 0](#19-to-verify-in-phase-0)
 20. [Build plan for parallel agents](#20-build-plan-for-parallel-agents)
 21. [Text chat](#21-text-chat)
+22. [QR codes](#22-qr-codes)
 
 Appendices: [A. Bun check](#appendix-a-bun-check) · [B. Facts carried over from the current product](#appendix-b-facts-carried-over-from-the-current-product) · [C. Architecture review record](#appendix-c-architecture-review-record)
 
@@ -715,6 +716,7 @@ Every organization table has `org_id` (the kit's organization ID), forced row-le
 | `usage` | kind (voice_in_seconds, voice_out_seconds, transfers, sms, amd), quantity, call_id, vendor, paid_by |
 | `billing_accounts`, `billing_periods` | Plan state and each cycle's allowance and counters; used from phase 1 for managed plans. The rest of billing's tables are in 14.7 |
 | `vendor_bindings`, `vendor_health` | Failover. Health is keyed by adapter and account, and includes probe results |
+| `qr.codes`, `qr.scan_days`, `qr.org_settings` | QR codes: [22.4](#224-data) |
 | `events` | id (bigserial), xid (`xid8`, the writing transaction), org_id, type, payload, at. Feeds the live events stream and outgoing webhooks; read only below the safe horizon (10.9); kept 24 hours for replay |
 | `uploads` | org_id, kind (knowledge_document, greeting), staging key, final key, declared and checked type, size, status (pending, ready, rejected, attached), expires_at |
 | `deletions` | subject (knowledge_document, org), subject_id, actor, requested_at, status (running, verified, failed), each store's counts and verification time. IDs only, never titles or file names; every row is also written to the deletion log outside the database (7.7) |
@@ -938,6 +940,7 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Billing | `/v1/billing/*` and `/v1/ops/billing/*` ([14.6](#146-billing-api)) |
 | Webhooks | CRUD; delivery log and replay (API keys are issued in the kit) |
 | Audit | `GET /v1/audit` (the organization's own entries) |
+| QR codes | `/v1/qr/*` ([22.3](#223-admin-api)) |
 
 Operator endpoints (`/v1/ops`), used by the Voice UI's operator screens and `drv ops`:
 
@@ -1115,7 +1118,7 @@ The backend is Bun + Hono and exposes HTTP only. All present and future UIs, inc
 - There are no UI-only, internal or undocumented endpoints. Every route is declared through `@hono/zod-openapi` and appears in `/v1/openapi.json`.
 - Rules (caps, consent, roles, validation) run behind the API. A UI may hide a button, but the API decides.
 - Anything a UI can do, a scoped API key can do through the same endpoint. That keeps integrations and future UIs equal to ours.
-- The edge serves no HTML but the chat panel's one page (21.3). Only `/v1`, `/hooks`, `/mcp`, `/tools`, `/chat/v1` ([21.3](#213-public-chat-api)) and `/healthz` are routed. Push to UIs goes through the API's own events stream, never a side channel.
+- The edge serves no HTML but the chat panel's one page (21.3) and the short page of a QR code that leads nowhere (22.2). Only `/v1`, `/hooks`, `/mcp`, `/tools`, `/chat/v1` ([21.3](#213-public-chat-api)), `/q` ([22.2](#222-what-a-scan-does)) and `/healthz` are routed. Push to UIs goes through the API's own events stream, never a side channel.
 
 **How it is enforced**
 
@@ -1736,6 +1739,7 @@ Estimates are in weeks of one developer, including docs and tests.
 | Staging's kit | Staging gets a kit deployment of its own before production takes calls (6.4; Dec 9, 2026) |
 | Operator access | Only super admins and people a super admin names one by one in DevResponse's own organization; no Voice sign-in from an impersonated kit session; acting for a customer, staff only stop or restrict outbound calling and only read webhooks (10.4, 12; Dec 8, 2026) |
 | Text chat | Built inside Voice ([21](#21-text-chat)): instant answers from Postgres, AI answers on OpenAI Sol at first, 300 free AI replies per organization a month as a stored setting, AG-UI as the protocol. Voice and the kit are parts of allopages.com, and Voice's APIs are front-facing for it (Dec 25, 2026) |
+| QR codes | A module of their own ([22](#22-qr-codes)): schema `qr`, package `modules/qr/service`, `/v1/qr` and the public `/q/{slug}`. The printed code holds Voice's own short address, so where it leads can change after printing. On every tier, and on by default behind the Voice UI's flag `qr-codes` (Dec 30, 2026) |
 | Privacy defaults | `store: false` on GPT-Live; default retention per data type (12) |
 | Embeddings | 1024 dimensions on every provider |
 | Knowledge search | **`SearchIndex` interface (7.6).** Postgres live (full-text + pgvector, RRF); turbopuffer Ready by phase 3; Kosha Coded. Postgres holds every chunk and vector, so it is always the automatic fallback and any index can be rebuilt without re-embedding. Our own chunking and embeddings, never the services' |
@@ -1852,6 +1856,7 @@ devresponsevoice/
     calls/campaigns/             W5-CAMP
     chat/service/                W2-CHAT  text chat: widgets, conversations, answers, the public chat API (21)
     chat/widget/                 W2-CHAT  the loader and the panel a website shows
+    qr/service/                  W2-QR    QR codes: the codes and how they are printed, the redirect behind /q/{slug}, scan counts, /v1/qr (22)
     sms/service/                 W2-SMS   text messages: threads, texts in and out, STOP list, carrier sms webhooks from call setup, inbox replies, /v1/sms, retention
     email/service/               W2-EMAIL email channel with contacts: mailboxes, threads, mail in object storage, inbound webhook, bounces and suppressions, inbox replies, retention
     inbox/service/               W2-INBOX the unified inbox: a read model built from every channel's events, /v1/inbox, replies handed to the channels
@@ -2029,6 +2034,7 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 | **W2-VM** | Opening and voicemail | 9.2 (opening), 11.3 | `modules/calls/voicemail/` | Our voicemail detector for Out-A (speech length, greeting phrases, beep); the recorded opening clip; the generic voicemail message | ~300 | Precision and recall on the labelled greeting set |
 | **W2-CID** | Caller ID and reputation | 11.3 | `modules/calls/caller-id/` | Caller ID rules and warnings; Trust Hub registration calls; answer rate per number with an alert | ~200 | A number at another carrier is refused or warned, as specified |
 | **W2-CHAT** | Text chat (Dec 25, 2026; needs no other Wave 2 package) | 7.6, 10.4, 12, 21 | `modules/chat/service/`, `modules/chat/widget/` | Section 21, step by step: instant answers, AI answers, actions and team replies, messaging apps | ~4,900 | A visitor on an allowed website gets an instant answer and a streamed AI answer from the organization's own facts; an organization over its allowance still gets instant answers; one organization can't read another's conversations |
+| **W2-QR** | QR codes (Dec 30, 2026; needs no other Wave 2 package) | 10.4, 10.8, 10.11, 22 | `modules/qr/service/` | Section 22: the schema `qr`, `/v1/qr` codes and settings, `GET /q/{slug}`, scans counted per day; the screens and the printed signs in `app-voice` | ~700 | A scan opens the website or the public business page the code leads to now; a change reaches a code that is printed already; a code that is off, deleted or of a suspended organization shows one page; one organization can't read another's codes |
 | **W2-SMS** | Text messages (Dec 29, 2026) | 7.7, 10.1 (`sms`), 10.4, 11.3 ("Opt-out"), 14.4, 14.5 | `modules/sms/service/` | `SmsService` (send, canSend, carrierEvent); texts in `sms.threads` and `sms.messages` with contacts linked phone-first; the STOP list and consent withdrawal; forward-only statuses with segments counted; the `sms.send` job; verification codes sent at once and stored masked; consumers `sms_contacts` and `sms_inbox_replies`; `GET /v1/sms/threads` and `/v1/sms/threads/{id}/messages`; the `sms.retention` job | ~2,000 | A text to an organization's number shows in its thread, linked to the contact; STOP blocks every later text from that business number and withdraws consent; a queued reply goes through the carrier and account that hold the number and never another; one organization can't read another's texts |
 | **W2-EMAIL** | Email channel with contacts (Dec 29, 2026) | 7.6, 10.4, 10.6, 12 | `modules/email/service/` | `EmailService` (send in the caller's transaction, job `email.send` through `withFailover('email')` with suppressions); `POST /hooks/email/{routeToken}` for mail, bounces and complaints; `/v1/email` mailboxes, threads and bodies; consumers `email_contacts` and `email_inbox_replies`; nightly `email.retention`. Staff notices stay on the Mailer directly | ~2,400 | A contact's mail joins its thread and reaches the inbox as events; an inbox reply goes out once from the organization's mailbox and threads in the contact's mail client; a suppressed address gets no mail; one organization can't read another's mail |
 | **W2-INBOX** | Unified inbox (Dec 29, 2026) | 10.4, db/README "The inbox" | `modules/inbox/service/` | Projection consumers for calls, chat, sms, email and contacts; `/v1/inbox` conversations, items, notes, replies, read state, labels and saved views; events `inbox.conversation.updated/closed`, `inbox.reply.requested`, `inbox.note.created`; jobs `inbox.unsnooze`, `inbox.partitions`, `inbox.rebuild`; the `chat_inbox_replies` and `calls_inbox_closed` consumers | ~3,000 | Every channel's events project once in any order; routes and organization isolation tested; a closed conversation marks its waiting messages handled |
@@ -2225,6 +2231,64 @@ Every organization table has forced row-level security. A public key and a sessi
 | 2 | AI answers over `llm.chat`, streamed, with the allowance and the daily limit |
 | 3 | Messages, appointment requests, team replies and handover; the chat screens in the Voice UI |
 | 4 | Messaging apps behind one channel adapter: Telegram first, then Messenger and Instagram, WhatsApp, SMS |
+
+---
+
+## 22. QR codes
+
+Asked for by Yuri on 30 December 2026. A QR code an organization prints and puts on its door, counter or tables. Whoever scans it lands on any website the organization chose, or on its public business page, such as its page on AlloPages. The printed page follows the current product's.
+
+### 22.1 A code and where it leads
+
+- **The printed code holds a short address of Voice's own**, `https://<origin>/q/<slug>`, and never the website itself. So where it leads can change after it is printed, and scans can be counted. The slug is 10 random letters and digits that can't be mistaken for each other. It is never given again, not even after the code is deleted.
+- **Two kinds of target.** `url`: any `http` or `https` address of its own. `profile`: the organization's public business page, one address kept once for all its codes. Changing that address moves every such code.
+- **Refused addresses.** Anything but a web page, an address with a name and password in it, and the address of another code, because two codes could then send a phone round in circles.
+- **The origin** is `QR_PUBLIC_ORIGIN`, or `VOICE_PUBLIC_ORIGIN` without it. Codes on paper keep the origin they were printed with, so an origin once used has to keep answering. Production should set a short domain before the first code is printed.
+- An organization has at most 500 codes. Codes are part of every tier and use no credits.
+
+### 22.2 What a scan does
+
+`GET /q/{slug}` is public and served by the edge, not by the `chat` role. It answers a `302` to where the code leads now, never cached and never listed by a search engine, and adds one to the code's count for the day. `HEAD`, which apps send to preview a link, isn't counted.
+
+A code that is off, deleted or unknown, whose organization is suspended, or that has no public business page to open, answers `404` with one short page in the visitor's language. Whoever scans isn't told which it was. If the count can't be written the visitor is sent on anyway. One address may scan 600 times in 10 minutes, since a whole shop can share one.
+
+### 22.3 Admin API
+
+In `/v1`, with kit tokens, as in 10.4. All need `voice.agents.manage`.
+
+| Resource | Endpoints |
+| --- | --- |
+| Codes | `GET/POST /v1/qr/codes`; `GET/PATCH/DELETE /v1/qr/codes/{id}`: name, target, on or off, how the sign is printed, the address the code holds, where it leads now, and its scans (in all, in the last 30 days, and the last one) |
+| Settings | `GET/PATCH /v1/qr/settings`: the public business page |
+
+A scan between a read and a change doesn't refuse the change: `If-Match` looks only at what a change replaces.
+
+### 22.4 Data
+
+The schema `qr`, a module like the others (`db/README.md`), with nothing that points into it from another module.
+
+| Table | Key columns |
+| --- | --- |
+| `qr.codes` | slug (unique), name, target, target_url, enabled, the sign (template, size, mark, message, language), deleted_at |
+| `qr.scan_days` | code_id, day in the organization's time zone, scans, last_at |
+| `qr.org_settings` | org_id, profile_url |
+
+Every table has forced row-level security. A slug is looked up as the platform, to find the organization; everything else runs as the organization. **Privacy:** a scan adds to a count and nothing else is kept: no address, no device, no cookie.
+
+### 22.5 The screens and the printed page
+
+`/app/voice/qr-codes` lists the codes with where they lead and their scans, and holds the public business page's address. Each code's own page changes it, shows the sign as it will print, prints it, and saves the code alone as PNG or SVG. The browser draws all of it from what the API returns (NF-21). The flag `qr-codes` hides the screens and is on by default; it doesn't stop codes that are printed.
+
+| Choice | Options |
+| --- | --- |
+| Template | Signal (a yellow card), Front desk (white, less toner), Night (black) |
+| Size | A4, A5, A6 or A7: 1, 2, 4 or 8 signs to a sheet of A4, with cut lines and at least 5 mm of white at the edge |
+| In the code | The product's name on a plate, or nothing. A name needs error correction H and an address of at most 58 bytes; a longer one gets a plain code |
+| Words | The organization's name, a message of up to 80 characters or the sign's own words, in any of the UI's 8 languages |
+
+### 22.6 Later
+
+AlloPages could send a claimed business's page address by itself, with its enrolment, so nobody types it. Until then a person enters it once.
 
 ---
 

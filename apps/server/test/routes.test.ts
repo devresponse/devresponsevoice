@@ -10,6 +10,7 @@ import {
   callRouteKindForPath,
   callRouteMeta,
   createCallTokens,
+  QR_ROUTE_CATALOG,
   ROUTE_CATALOG,
   voiceRouteMeta,
 } from '@devresponse/voice-api-kit';
@@ -59,7 +60,7 @@ const operations: Operation[] = Object.entries(document.paths ?? {}).flatMap(([p
 /** The /v1 operations: each is in a route group of the contracts, with its scope (10.4). */
 const v1Operations = operations.filter((op) => op.path.startsWith('/v1/'));
 /** The routes a call reaches outside /v1: vendors' webhooks and the tool server (10.1, 10.3, 10.8). */
-const callOperations = operations.filter((op) => !op.path.startsWith('/v1/') && !op.path.startsWith('/chat/'));
+const callOperations = operations.filter((op) => !/^\/(?:v1|chat|q)\//.test(op.path));
 /** The public chat's routes (21.3). */
 const chatOperations = operations.filter((op) => op.path.startsWith('/chat/'));
 
@@ -153,13 +154,19 @@ describe('the OpenAPI document', () => {
     expect(named.filter((endpoint) => !declared.has(endpoint))).toEqual([]);
   });
 
+  it('declares every endpoint design 22.3 names', () => {
+    const named = designEndpoints('22.3', '22.4');
+    expect(named.length).toBe(7);
+    expect(named.filter((endpoint) => !declared.has(endpoint))).toEqual([]);
+  });
+
   it('declares every catalog route', () => {
-    for (const route of [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG, ...CHAT_ROUTE_CATALOG]) {
+    for (const route of [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG, ...CHAT_ROUTE_CATALOG, ...QR_ROUTE_CATALOG]) {
       expect(declared.has(`${route.method.toUpperCase()} ${normalise(route.path)}`)).toBe(true);
     }
   });
 
-  it('routes only /v1, /hooks, /mcp, /tools and /chat/v1 (10.8, 21.3)', () => {
+  it('routes only /v1, /hooks, /mcp, /tools, /chat/v1 and /q (10.8, 21.3, 22.2)', () => {
     expect(v1Operations.length).toBeGreaterThan(60);
     expect(callOperations.map((op) => `${op.method} ${op.path}`).sort()).toEqual([
       'POST /hooks/billing/{provider}',
@@ -183,6 +190,10 @@ describe('the OpenAPI document', () => {
       'POST /chat/v1/messages/{id}/rating',
       'POST /chat/v1/requests',
       'POST /chat/v1/sessions',
+    ]);
+    const scans = operations.filter((op) => op.path.startsWith('/q/'));
+    expect(scans.map((op) => [op.method, op.path, op.operation['x-voice-auth'], op.operation.security])).toEqual([
+      ['GET', '/q/{slug}', { kind: 'none' }, []],
     ]);
   });
 });
