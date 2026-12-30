@@ -17,7 +17,7 @@
 // `withOrg` or `withPlatform` on the service's pool (QUESTIONS.md Q1, Q2).
 
 import type { EventSink, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
-import type { Logger } from '@devresponse/voice-core';
+import { errorReason, type Logger } from '@devresponse/voice-core';
 import {
   createNotifications,
   currentModule,
@@ -569,7 +569,7 @@ async function runBatch(
         logger.warn('job failed; the same job already waits for its retry', {
           ms: Date.now() - started,
           error: errorName(error),
-          message: error instanceof Error ? error.message : String(error),
+          error_message: errorReason(error),
         });
         results.push({ id: job.id, status: 'completed' });
         continue;
@@ -577,7 +577,7 @@ async function runBatch(
       logger[last ? 'error' : 'warn'](last ? 'job failed; no retries left' : 'job failed; will retry', {
         ms: Date.now() - started,
         error: errorName(error),
-        message: error instanceof Error ? error.message : String(error),
+        error_message: errorReason(error),
       });
       // The stored output is only the error's name: pg-boss's tables keep no personal data (Q4).
       results.push({ id: job.id, status: 'failed', output: { error: errorName(error) } });

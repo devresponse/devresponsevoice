@@ -10,6 +10,8 @@ Jobs run on pg-boss in the Voice database, schema `pgboss`, on the runner role. 
 
 The event names the job, its ID, its organization and how many attempts it had. The runner's log has one line per failed attempt, with the error. Fix the cause, then retry it with `POST /v1/ops/jobs/{id}/retry` (or `jobs.retry(id)`). A job whose data its own schema refuses was dead-lettered after one attempt: a deploy changed the schema under queued jobs; retrying won't help until the job accepts the old shape, so cancel it and send a new one.
 
+A `job failed` line says why under `error_message`, without keys, phone numbers and email addresses (`errorReason` in voice-core).
+
 `job failed; the same job already waits for its retry` in the log is no loss: that job's retry does the work of both (QUESTIONS.md Q11).
 
 ## Jobs don't run
