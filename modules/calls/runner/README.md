@@ -10,7 +10,7 @@
 | `src/call.ts` | `HeldCall`, one call a copy holds: following it at its engine, turns, the greeting nudge, hang-ups, commands, the keypad PIN, the running clock, outbound leg progress, client delegation |
 | `src/leases.ts` | Leases with epochs: `claimCalls`, `fence` (every write checks the epoch first), `releaseLease` (optionally with a wait before another copy may claim), `renewLeases` (one statement for all of a copy's calls) |
 | `src/limiter.ts` | `Limiter`: the copy's calls share at most `maxTransactions` (default 8) open transactions, first come first served; lease renewals run beside it |
-| `src/finish.ts` | The finish: the call's end, outcome and billed seconds, `call.ended`, commands left failed, `countCall`, the call's usage (one `billing.usage` row per kind, written as the billing module), the jobs, all in one transaction |
+| `src/finish.ts` | The finish: the call's end, outcome and billed seconds, `call.ended`, commands left failed, `countCall` (the billing module records the call's use and charges its credits), the jobs, all in one transaction |
 | `src/jobs.ts` | `calls.recording`, `calls.summary` and `calls.orphan_sweep` (every 2 minutes) |
 | `src/orphans.ts` | `handOverOrphans`: live calls older than 2 minutes with no `calls.state` row are handed to the runners |
 | `src/state.ts`, `src/texts.ts`, `src/timing.ts`, `src/audio.ts`, `src/delegation.ts` | The state kept per call, what the model is told, the intervals and timeouts (ring 90 s, vendor calls 5 s, delegation 20 s, retry backoff 1–30 s), the recording check, client delegation |

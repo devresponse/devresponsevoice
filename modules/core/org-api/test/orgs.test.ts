@@ -40,6 +40,11 @@ beforeEach(async () => {
   api = testApi(database, clock, CALLERS, { limits });
 });
 
+const MANAGED = {
+  allowances: { voiceMinutes: 100, textSegments: 10, transfers: 5, phoneNumbers: 2 },
+  callLimitSeconds: null,
+  outboundAllowed: true,
+};
 const empty = { owners: [], billing_managers: [], call_readers: [] };
 
 describe('/v1/org', () => {
@@ -157,7 +162,7 @@ describe('/v1/org', () => {
     );
     limits.seedAccount(ORG, {
       state: 'managed',
-      plan: { voiceMinutes: 100, textSegments: 10, transfers: 5, outbound: 'all', overage: null },
+      managed: MANAGED,
     });
     expect((await api.call('GET', '/v1/org', 'agents')).body.outbound.enabled).toBe(true);
     await withOrg(database.db, ORG, (tx) => limits.changeManagedTerms(tx, { outboundAllowed: false }));
@@ -220,7 +225,7 @@ describe('/v1/ops/orgs', () => {
   it('reads and changes a managed account through the limits service, with voice.billing.manage for allowances (Q50, Q253)', async () => {
     limits.seedAccount(ORG, {
       state: 'managed',
-      plan: { voiceMinutes: 100, textSegments: 10, transfers: 5, phoneNumbers: 2, outbound: 'all', overage: null },
+      managed: MANAGED,
     });
     const got = await api.call('GET', `/v1/ops/orgs/${ORG}`, 'operator');
     expect(got.body).toMatchObject({
@@ -232,6 +237,8 @@ describe('/v1/ops/orgs', () => {
     const changed = await api.call('PATCH', `/v1/ops/orgs/${ORG}`, 'billing', { allowances, outbound_allowed: false });
     expect(changed.status).toBe(200);
     expect(changed.body).toMatchObject({ outbound_allowed: false, allowances });
+    const credits = { allowances: { ...allowances, ai_credits: 9_000 } };
+    expect((await api.call('PATCH', `/v1/ops/orgs/${ORG}`, 'billing', credits)).body).toMatchObject(credits);
     const stale = await api.call(
       'PATCH',
       `/v1/ops/orgs/${ORG}`,
@@ -245,7 +252,7 @@ describe('/v1/ops/orgs', () => {
   it('If-Match compares against the organization as it is once a change in progress commits (review item 32)', async () => {
     limits.seedAccount(ORG, {
       state: 'managed',
-      plan: { voiceMinutes: 100, textSegments: 10, transfers: 5, phoneNumbers: 2, outbound: 'all', overage: null },
+      managed: MANAGED,
     });
     const got = await api.call('GET', `/v1/ops/orgs/${ORG}`, 'operator');
     let release: () => void = () => {};

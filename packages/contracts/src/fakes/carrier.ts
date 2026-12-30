@@ -929,11 +929,15 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
   }
 
   /** Test control: a status of a text sent, to its statusUrl, with its segments, signed by the account that sent it. */
-  async signedTextStatus(input: { messageId: string; status: TextStatus }): Promise<RawRequest> {
+  async signedTextStatus(input: { messageId: string; status: TextStatus; segments?: number }): Promise<RawRequest> {
     const text = this.#vendor.texts.find((candidate) => candidate.id === input.messageId);
     if (text === undefined) throw new Error(`FakeCarrier: no text ${input.messageId}`);
     if (text.statusUrl === null) throw new Error(`FakeCarrier: text ${input.messageId} has no status URL`);
-    const fields = { MessageSid: text.id, MessageStatus: input.status, NumSegments: String(text.segments) };
+    const fields = {
+      MessageSid: text.id,
+      MessageStatus: input.status,
+      NumSegments: String(input.segments ?? text.segments),
+    };
     return this.#signed(text.statusUrl, await this.#accountSecret(text.account), 'sms', fields);
   }
 

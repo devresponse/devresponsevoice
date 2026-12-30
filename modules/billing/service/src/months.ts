@@ -1,31 +1,4 @@
-// The allowances the limits apply (14.3), and how a cycle steps from month to month (BL-6).
-
-import { PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
-
-/** One plan's allowances per cycle and its call limit, as the limits read them. */
-export interface LimitsAllowances {
-  voiceMinutes: number;
-  textSegments: number;
-  transfers: number;
-  /** How many numbers the organization may hold (14.3); the limits don't count numbers. */
-  phoneNumbers: number;
-  /** The longest one call may last, in seconds (IN-6; contracts Q196). */
-  callLimitSeconds: number;
-}
-
-/**
- * The Free plan of 14.3's draft launch catalog: 30 voice minutes, 10 text segments, 2 transfers and
- * no numbers a cycle, calls of up to 30 minutes. Catalog data, not a design constant: until W4-CAT's
- * catalog tables exist, the limits read it from here, and the factory takes another
- * (CreateBillingLimitsOptions.freePlan; QUESTIONS.md Q5). It is FakeBillingLimits' Free plan too.
- */
-export const FREE_PLAN: LimitsAllowances = {
-  voiceMinutes: 30,
-  textSegments: 10,
-  transfers: 2,
-  phoneNumbers: 0,
-  callLimitSeconds: PLAN_CALL_LIMIT_SECONDS,
-};
+// How a month steps to the next (BL-6), and the currency of accounts nobody priced yet.
 
 /** The currency of accounts nobody priced yet (Free, managed): the launch catalog's (14.3; QUESTIONS.md Q6). */
 export const DEFAULT_CURRENCY = 'CAD';

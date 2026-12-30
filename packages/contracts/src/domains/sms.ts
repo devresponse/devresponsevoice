@@ -12,7 +12,9 @@
 //   move to another carrier while that one is down (vendors/carrier.ts; review items 64, 65).
 // - `carrierEvent` takes what a carrier's `sms` webhook said, once call setup has checked its
 //   signature: a text received (stored, and an opt-out word withdraws consent to texts) or a text's
-//   status (stored, and its settled segments counted by the limits).
+//   status (stored, and what it costs corrected).
+// - A text costs AI credits: held before it goes, charged once the carrier took it, for the segments the
+//   carrier counted; a text received is charged too (BillingLimits.holdUse, countUse).
 
 import type { ContactId, E164, OrgTransaction } from '../common.ts';
 import type { CarrierEvent, CarrierId } from '../vendors/carrier.ts';
@@ -22,6 +24,13 @@ import type { VerifiedHook } from '../vendors/http.ts';
 export type SmsPurpose = 'verification' | 'reply' | 'notice';
 
 export const SMS_PURPOSES: readonly SmsPurpose[] = ['verification', 'reply', 'notice'];
+
+/**
+ * The `source.module` of a claim code AlloPages has Voice text to a business (`/v1/code-messages`). Such
+ * a text costs no credits and is never refused for want of them: the business isn't a customer yet
+ * (docs/design/billing-design.md).
+ */
+export const SMS_CLAIM_CODE_SOURCE = 'code_messages';
 
 /** Who sent a text: a person on the team, the AI agent, or the system. */
 export interface SmsSender {
@@ -58,7 +67,7 @@ export interface SmsSendInput {
  * - `no_sender`: the organization has no such number (or none at all).
  * - `carrier_unavailable`: the carrier or account that holds the number can't be used now (no
  *   adapter coded for it, its credential removed or unreadable).
- * - `allowance`: the organization's limits refuse one more text (BillingLimits.checkUse).
+ * - `allowance`: the organization has no credits left for the text (BillingLimits.checkUse, holdUse).
  * - `opted_out`: the person replied STOP to this number.
  * - `carrier_error`: the carrier refused or failed the send.
  */
@@ -83,7 +92,7 @@ export interface SmsService {
   /**
    * Texts `to`, as the sms module inside the caller's transaction: a `sms.messages` row (outgoing,
    * `queued`), `sms.message.queued.v1`, then for `verification` the send itself, at once, which sets the
-   * row `sent` or `failed` (`sms.message.updated.v1`) and counts its segments; for any other kind the
+   * row `sent` or `failed` (`sms.message.updated.v1`) and charges its segments; for any other kind the
    * `sms.send` job, sent in the same transaction. A text to a number that replied STOP to the sending
    * number is stored `failed` (`opted_out`) and never sent. With no such number nothing is stored and
    * the answer is `failed` (`no_sender`). Throws only for a bad input (a TypeError) or a database error.

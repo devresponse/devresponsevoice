@@ -171,7 +171,7 @@ export const EmailMessageSchema = z
     status: z.enum(['received', 'queued', 'sending', 'sent', 'delivered', 'bounced', 'failed', 'spam']),
     error: z.string().nullable().meta({
       description:
-        "Why a mail wasn't sent or came back: `suppressed` (the address bounced or complained before), a vendor failure kind, `bounce` or `complaint`.",
+        "Why a mail wasn't sent or came back: `suppressed` (the address bounced or complained before), `allowance_used` (no AI credits left for it), `fair_use` (more emails in a day than are free), `suspended`, a vendor failure kind, `bounce` or `complaint`.",
     }),
     attachments: z.array(EmailAttachmentSchema),
     reply_id: z.string().nullable().meta({ description: 'The inbox reply this mail sent.' }),

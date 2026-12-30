@@ -3,7 +3,7 @@
 // "Transfer"), the keypad PIN (IN-5), the running clock (14.5), webhook events (contracts Q260), the
 // finish (IN-8), fencing (9.3) and drain mode.
 
-import { CALL_TIMING, type CallContext, inboundNotice } from '@devresponse/voice-contracts';
+import { CALL_TIMING, type CallContext, type CountableCallUsage, inboundNotice } from '@devresponse/voice-contracts';
 import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -60,22 +60,8 @@ async function commands(callId: string) {
   );
 }
 
-/** The call's rows in billing.usage, read as the billing module. */
-async function usageOf(callId: string) {
-  return asOrg(
-    database.db,
-    ORG,
-    (db) =>
-      db
-        .selectFrom('billing.usage')
-        .select(['kind', 'quantity', 'paid_by', 'vendor', 'source_module'])
-        .where('source_module', '=', 'calls')
-        .where('source_id', '=', callId)
-        .orderBy('kind')
-        .execute(),
-    'billing',
-  );
-}
+/** What the billing module has counted for the organization this month. */
+const counted = () => withOrg(database.db, ORG, (tx) => h.limits.counters(tx));
 
 function instructions(engineCallId: string): string[] {
   return h.engine.sessionInputs(engineCallId).flatMap((input) => (input.kind === 'instruction' ? [input.text] : []));
@@ -212,7 +198,11 @@ describe('hang-ups (IN-6) and the finish (IN-8)', () => {
   it("warns a minute before the plan's call limit and hangs up at it (W1-OA Q12)", async () => {
     h.limits.seedAccount(ORG, {
       state: 'managed',
-      plan: { voiceMinutes: 100, textSegments: 0, transfers: 0, outbound: 'off', overage: null, callLimitSeconds: 120 },
+      managed: {
+        allowances: { voiceMinutes: 100, textSegments: 0, transfers: 0, phoneNumbers: 1 },
+        callLimitSeconds: 120,
+        outboundAllowed: false,
+      },
     });
     const { callId, engineCallId } = await h.inbound(ORG);
     const runner = h.runner();
@@ -296,12 +286,8 @@ describe('commands (9.1 "Transfer"; IN-4)', () => {
     expect((await commands(callId)).map((c) => c.status)).toEqual(['failed', 'done']);
     const ended = await call(callId);
     expect(ended).toMatchObject({ status: 'ended', outcome: 'transferred' });
-    // One usage row per kind for the call: the transfer that connected, and its billed seconds.
-    const usage = await usageOf(callId);
-    expect(usage.map((u) => [u.kind, Number(u.quantity)])).toEqual([
-      ['transfers', 1],
-      ['voice_in_seconds', ended.billed_seconds],
-    ]);
+    // The call is counted once: the transfer that connected (the seconds are under 10, so free).
+    expect(await counted()).toMatchObject({ transfers: 1, callSeconds: 0 });
   });
 
   it('a copy that takes the call over right after a transfer went running counts its answer, or times it out', async () => {
@@ -420,7 +406,7 @@ describe('the keypad PIN (IN-5)', () => {
 });
 
 describe('the running clock (14.5 "During a call")', () => {
-  it("runs the clock on each usage reading, and writes the call's seconds once at the finish, paid by the deployment", async () => {
+  it("runs the clock on each usage reading, and has the call's seconds charged once at the finish, paid by the deployment", async () => {
     const { callId, engineCallId } = await h.inbound(ORG);
     const runner = h.runner();
     await runner.sweep();
@@ -428,20 +414,35 @@ describe('the running clock (14.5 "During a call")', () => {
     h.engine.emit(engineCallId, { type: 'usage', billedSeconds: 45 });
     await step(runner, 10);
     expect(h.limits.callsInProgress(ORG)).toHaveLength(1);
-    expect(await usageOf(callId)).toEqual([]);
+    expect((await counted()).callSeconds).toBe(0);
+    const usages: CountableCallUsage[] = [];
+    const countCall = h.limits.countCall.bind(h.limits);
+    h.limits.countCall = (tx, usage) => {
+      usages.push(usage);
+      return countCall(tx, usage);
+    };
     h.engine.endCall(engineCallId);
     await step(runner, 10);
     expect(await call(callId)).toMatchObject({ status: 'ended', billed_seconds: 45 });
-    const usage = await usageOf(callId);
-    expect(usage.map((u) => [u.kind, Number(u.quantity), u.paid_by, u.vendor, u.source_module])).toEqual([
-      ['voice_in_seconds', 45, 'deployment', 'gpt-live', 'calls'],
+    expect(usages).toEqual([
+      {
+        callId,
+        direction: 'inbound',
+        vendor: 'gpt-live',
+        paidBy: 'deployment',
+        answered: true,
+        rejected: false,
+        billedSeconds: 45,
+        transfersConnected: 0,
+      },
     ]);
+    expect(await counted()).toMatchObject({ callSeconds: 45, usedMilli: 7_500, heldMilli: 0 });
   });
 
-  it('warns once when no minutes are left and hangs up within 60 s, keeping the first deadline', async () => {
+  it('warns once when no credits are left and hangs up within 60 s, keeping the first deadline', async () => {
     h.limits.seedAccount(ORG, {
       state: 'managed',
-      plan: { voiceMinutes: 0, textSegments: 0, transfers: 0, outbound: 'off', overage: null },
+      remainingMilli: 0,
     });
     const { callId, engineCallId } = await h.inbound(ORG);
     const runner = h.runner();

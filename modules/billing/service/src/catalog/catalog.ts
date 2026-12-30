@@ -141,6 +141,13 @@ export class Catalog {
     return free;
   }
 
+  /** What an account an operator set up has, beside the operator's own terms: every feature. */
+  get agreed(): PlanTerms {
+    const agreed = this.plans.find((plan) => plan.agreed && plan.onSale);
+    if (agreed === undefined) throw new Error('the catalog has no agreed tier on sale');
+    return agreed;
+  }
+
   plan(key: string, version: number): PlanTerms | undefined {
     return this.#plans.get(itemId({ key, version }));
   }

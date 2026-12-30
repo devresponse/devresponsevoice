@@ -19,7 +19,7 @@ Read the text with `GET /v1/sms/threads/{id}/messages`: its `status` and `error_
 | `opted_out` | The number replied STOP to this business number | Nothing: it must text START or UNSTOP first |
 | `no_sender` | The organization has no number to text from | Give it a number |
 | `carrier_unavailable` | The carrier or account that holds the number couldn't be used for 4 hours | Check the credential (`/v1/credentials`) and the carrier's health |
-| `allowance` | The organization's text allowance is used up, or its account is suspended | Billing |
+| `allowance` | The organization has no AI credits left for the text, or its account is suspended | The runbook of `modules/billing/service` |
 | `carrier_error` | The carrier refused the text, or failed after the last try | The log line `sms.send_failed` gives the kind of failure |
 | `unknown_outcome` | A run died after it asked the carrier; the text may have gone | Check with the carrier before sending again |
 | `carrier_failed`, `carrier_undelivered` | The carrier said so in its status | Usually a number that can't take texts |

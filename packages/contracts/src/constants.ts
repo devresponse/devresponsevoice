@@ -470,6 +470,21 @@ export const BILLING_LIMITS = {
   PAST_DUE_GRACE_DAYS: 7,
 } as const;
 
+/** AI credits (docs/design/billing-design.md, section 3 "During a call" and "Recorded but free"). */
+export const BILLING_CREDITS = {
+  /** "Voice holds 50 credits before answering": what a call's hold keeps ahead of the time used. */
+  CALL_HOLD_AHEAD_MILLI: 50_000,
+  /** How long a hold lasts without news of what holds it: a process that died gives its credits back. */
+  HOLD_MS: 900_000,
+  /**
+   * How long a month's unused credits outlive it, until the next month's come: minutes, for the job that
+   * opens it, or a day at most, for a payment on its way.
+   */
+  LATE_PAYMENT_MS: 86_400_000,
+  /** "Staff emails (fair-use limit)": the most an organization sends in 24 hours. */
+  FREE_EMAILS_PER_DAY: 200,
+} as const;
+
 /** 14.4 "Reconciliation" and 14.8 "Jobs". */
 export const BILLING_JOBS = {
   /** 14.4, 14.8 `billing.sweep`: "A sweep every 5 minutes requeues anything left behind". */

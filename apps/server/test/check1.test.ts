@@ -565,9 +565,9 @@ async function preparePlatformTrunk(): Promise<void> {
 
 /**
  * An organization as Check 1 needs it: Voice enabled (the kit's organization, as the kit sync makes
- * it), a managed plan with these voice minutes, an agent, a bookable service open every day from 9
- * to 5, and a number bought for the agent in this area code (the fake carrier sells two in each).
- * Answers the number.
+ * it), a managed plan with these voice minutes and no other credits, an agent, a bookable service open
+ * every day from 9 to 5, and a number bought for the agent in this area code (the fake carrier sells
+ * two in each). Answers the number.
  */
 async function setUpOrg(
   who: 'a' | 'b' | 'c',
@@ -579,7 +579,7 @@ async function setUpOrg(
   await database.seedOrg(orgId, { name, timezone: 'America/Toronto', locale: 'en-CA' });
   expectStatus(
     await api('operator', 'PUT', `/v1/ops/billing/accounts/${orgId}/managed`, {
-      allowances: { voice_minutes: voiceMinutes, text_segments: 50, transfers: 5, phone_numbers: 1 },
+      allowances: { voice_minutes: voiceMinutes, text_segments: 0, transfers: 0, phone_numbers: 1 },
     }),
     200,
   );

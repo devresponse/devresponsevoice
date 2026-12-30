@@ -1,19 +1,22 @@
-// The allowance and cap alerts (14.5; contracts Q35, Q209, Q243): each event once per cycle, in the
+// The alerts about the month's credits (contracts Q35, Q209, Q243): each event once per cycle, in the
 // transaction of the count that caused it; the billing managers' email from a job, retried while the
 // people lookup can't answer, and the operator alerted when nobody manages billing.
 
 import type { CountableCallUsage, Mail, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeFailover, fakeBinding } from '@devresponse/voice-contracts/fakes';
-import type { BillingLimitsAccountSeed, BillingLimitsPlanSeed } from '@devresponse/voice-contracts/suites';
 import { inModuleSend, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { emailAlert, pendingAlerts } from '../src/alerts.ts';
+import { alertMail, emailAlert, pendingAlerts } from '../src/alerts.ts';
+import { grantCredits } from '../src/credits/ledger.ts';
 import { emailAlertJob, emailAlertsJob, jobs } from '../src/jobs.ts';
 import { ALERT_RAISED_EVENT } from '../src/service.ts';
+import { scoped } from '../src/tables.ts';
 import {
+  accountSeed,
   clearLimits,
   type Harness,
   harness,
+  managedFor,
   memoryLogger,
   outboxEvents,
   seedAccount,
@@ -24,32 +27,9 @@ import {
 const database = useTestDatabase();
 const ORG = 'org_alerts_a';
 
-/** 10 minutes, 5 text segments, 5 transfers; no overage. */
-const PLAN: BillingLimitsPlanSeed = { voiceMinutes: 10, textSegments: 5, transfers: 5, outbound: 'all', overage: null };
-
-function seed(changes: Partial<BillingLimitsAccountSeed> = {}): BillingLimitsAccountSeed {
-  return {
-    state: 'managed',
-    plan: PLAN,
-    cycleStart: new Date('2026-11-15T17:00:00Z'),
-    cycleEnd: new Date('2026-12-15T17:00:00Z'),
-    cap: null,
-    pastDueSince: null,
-    paidUntil: null,
-    overageAllowed: false,
-    suspended: false,
-    used: {
-      allowanceSeconds: 0,
-      overageSeconds: 0,
-      ownKeySeconds: 0,
-      outboundSeconds: 0,
-      textSegments: 0,
-      ownKeyTextSegments: 0,
-      transfers: 0,
-    },
-    ...changes,
-  };
-}
+/** 100 credits a month, none used: 10 minutes of calls. */
+const seed = () =>
+  accountSeed({ state: 'managed', managed: managedFor(100), paidUntil: null, remainingMilli: 100_000 });
 
 let n = 0;
 function call(changes: Partial<CountableCallUsage> = {}): CountableCallUsage {
@@ -58,6 +38,7 @@ function call(changes: Partial<CountableCallUsage> = {}): CountableCallUsage {
     callId: `call_alert_${n}`,
     direction: 'inbound',
     paidBy: 'deployment',
+    vendor: 'fake',
     answered: true,
     rejected: false,
     billedSeconds: 60,
@@ -78,82 +59,89 @@ function run<T>(work: (tx: OrgTransaction) => Promise<T>, orgId: OrgId = ORG): P
   return database.driver.inTransaction(orgId, work);
 }
 
-describe('Allowance and cap events (14.5; contracts Q35)', () => {
+describe('Events about the credits (contracts Q35)', () => {
   const cases: Array<{ name: string; seconds: number[]; events: string[] }> = [
-    { name: 'below 80%: none', seconds: [470], events: [] },
+    { name: 'below 80% of the month: none', seconds: [470], events: [] },
     { name: 'at 80%: allowance_80', seconds: [480], events: ['billing.allowance_80'] },
     {
-      name: 'at 100%: both, 80% first',
+      name: 'with none left: both, 80% first',
       seconds: [600],
       events: ['billing.allowance_80', 'billing.allowance_exhausted'],
     },
     {
-      name: 'each once per cycle, however many counts cross it',
+      name: 'each once a month, however many uses cross it',
       seconds: [480, 60, 60, 60],
       events: ['billing.allowance_80', 'billing.allowance_exhausted'],
     },
   ];
   for (const { name, seconds, events } of cases) {
-    it(`voice ${name}`, async () => {
+    it(name, async () => {
       await seedAccount(database, ORG, seed());
       for (const billedSeconds of seconds) await run((tx) => h.limits.countCall(tx, call({ billedSeconds })));
       expect(h.events.forOrg(ORG).map((e) => e.type)).toEqual(events);
     });
   }
 
-  it('carries the cycle, the allowance, and used and included in its unit (voice in seconds)', async () => {
+  it('carries the month, and used and included in whole credits', async () => {
     await seedAccount(database, ORG, seed());
-    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 490 })));
-    expect(h.events.last?.data).toEqual({ cycle: '2026-11-15', allowance: 'voice', used: 490, included: 600 });
+    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 493 })));
+    expect(h.events.last?.data).toEqual({ cycle: '2026-11-15', allowance: 'credits', used: 82, included: 100 });
   });
 
-  it('warns on text segments and transfers too', async () => {
+  it('counts every kind of use, and none on the organization’s own account', async () => {
     await seedAccount(database, ORG, seed());
-    await run((tx) =>
-      h.limits.countTextSegments(tx, { carrierMessageId: 'SM_alert_1', segments: 4, paidBy: 'deployment' }),
-    );
-    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 5, transfersConnected: 5 })));
-    expect(h.events.forOrg(ORG).map((e) => [e.type, (e.data as { allowance: string }).allowance])).toEqual([
-      ['billing.allowance_80', 'text_segments'],
-      ['billing.allowance_80', 'transfers'],
-      ['billing.allowance_exhausted', 'transfers'],
-    ]);
+    const text = (id: string, paidBy: 'deployment' | 'org') =>
+      run((tx) =>
+        h.limits.countUse(tx, {
+          kind: 'text_sent',
+          source: { module: 'sms', id },
+          quantity: 40,
+          paidBy,
+          vendor: 'fake',
+        }),
+      );
+    await text('msg_own', 'org');
+    expect(h.events.forOrg(ORG)).toEqual([]);
+    await text('msg_ours', 'deployment');
+    expect(h.events.forOrg(ORG).map((e) => e.type)).toEqual(['billing.allowance_80']);
   });
 
-  it('publishes the internal event (billing.alert.raised.v1) with the allowance kind, once per cycle and kind', async () => {
+  it('with credits of another kind left, warns at 80% of the month and not that none are left', async () => {
     await seedAccount(database, ORG, seed());
     await run((tx) =>
-      h.limits.countTextSegments(tx, { carrierMessageId: 'SM_alert_event', segments: 4, paidBy: 'deployment' }),
+      scoped(tx, (db) =>
+        grantCredits(db, {
+          orgId: ORG,
+          kind: 'pack',
+          milli: 50_000,
+          startsAt: h.clock.now(),
+          expiresAt: null,
+          sourceKey: 'order:1',
+          now: h.clock.now(),
+        }),
+      ),
     );
+    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 720 })));
+    expect(h.events.forOrg(ORG).map((e) => e.type)).toEqual(['billing.allowance_80']);
+    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 180 })));
+    expect(h.events.last?.type).toBe('billing.allowance_exhausted');
+  });
+
+  it('publishes the internal event (billing.alert.raised.v1), once per month and kind', async () => {
+    await seedAccount(database, ORG, seed());
     await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 600 })));
     await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 60 })));
     const events = await outboxEvents(database, ALERT_RAISED_EVENT);
     expect(events.map((e) => [e.org_id, e.aggregate_type, e.payload.kind, e.payload.allowance])).toEqual([
-      [ORG, 'billing_alert', 'text_segments_80', 'text_segments'],
-      [ORG, 'billing_alert', 'voice_80', 'voice'],
-      [ORG, 'billing_alert', 'voice_100', 'voice'],
+      [ORG, 'billing_alert', 'credits_80', 'credits'],
+      [ORG, 'billing_alert', 'credits_100', 'credits'],
     ]);
     const first = events[0];
     expect(first?.aggregate_id).toBe(first?.payload.alert_id as string);
     expect(first?.payload).toMatchObject({
       cycle_start: '2026-11-15T17:00:00.000Z',
-      data: { cycle: '2026-11-15', allowance: 'text_segments', used: 4, included: 5 },
+      data: { cycle: '2026-11-15', allowance: 'credits', used: 100, included: 100 },
     });
-  });
-
-  it('own-key usage raises none (BL-7)', async () => {
-    await seedAccount(database, ORG, seed());
-    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 900, paidBy: 'org' })));
-    await run((tx) => h.limits.countTextSegments(tx, { carrierMessageId: 'SM_alert_2', segments: 9, paidBy: 'org' }));
-    expect(h.events.forOrg(ORG)).toEqual([]);
-  });
-
-  it('an allowance of 0 raises none', async () => {
-    await seedAccount(database, ORG, seed({ plan: { ...PLAN, textSegments: 0 } }));
-    await run((tx) =>
-      h.limits.countTextSegments(tx, { carrierMessageId: 'SM_alert_3', segments: 1, paidBy: 'deployment' }),
-    );
-    expect(h.events.forOrg(ORG)).toEqual([]);
   });
 
   it('a new cycle warns again', async () => {
@@ -187,7 +175,7 @@ describe('The billing managers’ email (14.5; contracts Q209, Q243)', () => {
     await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 600 })));
     const pending = await pendingAlerts(database.db);
     expect(pending.length).toBe(2);
-    const exhausted = pending.find((alert) => alert.kind === 'voice_100');
+    const exhausted = pending.find((alert) => alert.kind === 'credits_100');
     if (exhausted === undefined) throw new Error('no alert');
     return exhausted.id;
   }
@@ -214,8 +202,12 @@ describe('The billing managers’ email (14.5; contracts Q209, Q243)', () => {
     const mail = h.mailer.sent[0];
     expect(mail?.to).toEqual(['billing-one@example.com', 'billing-two@example.com']);
     expect(mail?.tag).toBe('billing.allowance_exhausted');
-    expect(mail?.subject).toBe('Your organization has used all of its voice minutes');
+    expect(mail?.subject).toBe('Your organization has no AI credits left');
     expect((await pendingAlerts(database.db)).map((a) => a.id)).not.toContain(alertId);
+  });
+
+  it('sends nothing for an alert from before credits', () => {
+    expect(alertMail('voice_100', { cycle: '2026-11-15', allowance: 'voice', used: 600, included: 600 })).toBe(null);
   });
 
   it('alerts the operator when nobody manages billing, and is done', async () => {

@@ -1976,6 +1976,18 @@ The prober learns what the agent did from Voice's own records of the call (the `
 - **Email** (added the same day, Yuri: "Build #4", claiming by email). Channel `email` takes a subject, an address and a text with a one-time link, and no code. It goes from the organization's mailbox that sends (the deployment's sender with Reply-To the mailbox, while its domain isn't verified), through `EmailService.sendUnrecorded`, which keeps no thread and no text: anybody on the team could otherwise open the link. An email may expire after up to 7 days, and has its own limits, 10 to an address and 2,000 per organization in 24 hours, so notices don't use up the texts and calls. A provider that is away is tried again for about five hours: unlike a text or a call, an email that comes twice does no harm. `sent` is the last status an email gets; a bounce puts the address on the suppression list, and the next email to it fails as `suppressed`.
 - Telnyx's adapter (W3-TX) adds both methods or lists `code-calls` as skipped.
 
+### Q281. How do AI credits replace the allowances of minutes, texts and transfers?
+
+**Design.** `docs/design/billing-design.md`, approved by Yuri on 30 December 2026, which replaces section 14 of the main design where they differ: one balance of credits for calls, texts, chats and emails, and no overage.
+
+**Reading.** `BillingLimits` keeps its name and its callers, and answers from the credits:
+
+- **Hold, then charge.** `clock`, `reserveOutbound` and `holdUse` set credits aside; `countCall` and `countUse` charge the exact use and give the rest back. Each use names its source (`{ module, id }`), so a retried job charges once, and counting it again with another quantity corrects it.
+- **Amounts** are whole thousandths of a credit (`…Milli`). `clock` still answers in seconds, because the runner ends calls by time.
+- **Refusals** keep the words callers and screens know: `out_of_minutes` for a call, `allowance_used` for a text or a reply, `no_minutes_left` for the dialer. New: `fair_use`, for free emails past the number a day. `cap_reached` stays in the enums and nothing answers it.
+- **Free uses are recorded** all the same: staff emails, emails received, instant chat answers, calls under 10 seconds, claim codes of AlloPages (`SMS_CLAIM_CODE_SOURCE`).
+- **Superseded:** Q117's and Q126's half of the included minutes is half of the month's credits; the flag of overage, `checkUse` for one text segment at a time and `countTextSegments` are gone.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

@@ -10,14 +10,15 @@
 //   text goes back to `queued` and the job tries again later; after the last try it fails. It never
 //   moves to another carrier or account (review items 64, 65).
 //
-// A sent text's segments are counted by the limits (BillingLimits.countTextSegments, 14.4) as soon as
-// the carrier gives them; the carrier's status webhook settles them later (inbound.ts).
+// The credits a text costs are held in the claim, charged with the outcome and given back when it didn't
+// go (credits.ts); the carrier's status webhook corrects them later (inbound.ts).
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { type OrgTransaction, VendorError } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
+import { countSent, estimateSegments, isClaimCode, textUse } from './credits.ts';
 import { depsFromServices, type SmsDeps } from './deps.ts';
 import { emitMessage, SMS_EVENTS } from './events.ts';
 import { type SmsTrx, scoped } from './scope.ts';
@@ -41,13 +42,23 @@ interface Outgoing {
   status: string;
   phone_number_id: string;
   other_e164: string;
+  source_module: string | null;
 }
 
 async function loadOutgoing(trx: SmsTrx, id: string, lock: boolean): Promise<Outgoing | undefined> {
   let query = trx
     .selectFrom('sms.messages as m')
     .innerJoin('sms.threads as t', (join) => join.onRef('t.org_id', '=', 'm.org_id').onRef('t.id', '=', 'm.thread_id'))
-    .select(['m.id', 'm.org_id', 'm.thread_id', 'm.body', 'm.status', 't.phone_number_id', 't.other_e164'])
+    .select([
+      'm.id',
+      'm.org_id',
+      'm.thread_id',
+      'm.body',
+      'm.status',
+      'm.source_module',
+      't.phone_number_id',
+      't.other_e164',
+    ])
     .where('m.id', '=', id)
     .where('m.direction', '=', 'outbound');
   if (lock) query = query.forUpdate('m');
@@ -102,26 +113,29 @@ function retryable(error: unknown): boolean {
   return !(error instanceof VendorError && (error.kind === 'invalid_request' || error.kind === 'not_found'));
 }
 
-/** What the carrier answered: the text's ID and segments, or why it didn't go. */
+/** What the carrier answered: the text's ID and segments (estimated until it counts them), or why it didn't go. */
 type CarrierAnswer =
-  | { sent: true; id: string; segments: number | null }
+  | { sent: true; id: string; segments: number }
   | { sent: false; code: FailureCode; retry: boolean; error?: unknown };
 
 /**
- * The checks before a send, then the send: the carrier and account that hold the number, the limits'
- * room for one more text (14.5), and the carrier itself. Inside the organization's transaction (any
+ * The checks before a send, then the send: the carrier and account that hold the number, the credits
+ * for the text (never asked for a claim code), and the carrier itself. Inside the organization's transaction (any
  * module, or none): the limits enter the billing module on their own.
  */
 async function ask(
   tx: OrgTransaction,
   deps: SmsDeps,
   number: NumberRow,
-  text: { to: string; body: string },
+  text: { to: string; body: string; sourceModule: string | null },
 ): Promise<{ answer: CarrierAnswer; bound: BoundCarrier | null }> {
   const bound = await carrierFor(deps, number);
   if (bound === null) return { answer: { sent: false, code: 'carrier_unavailable', retry: true }, bound };
-  const check = await deps.limits().checkUse(tx, { kind: 'text_segment', paidBy: bound.paidBy });
-  if (!check.allowed) return { answer: { sent: false, code: 'allowance', retry: false }, bound };
+  const estimate = estimateSegments(text.body);
+  if (!isClaimCode(text.sourceModule)) {
+    const check = await deps.limits().checkUse(tx, { kind: 'text_sent', quantity: estimate, paidBy: bound.paidBy });
+    if (!check.allowed) return { answer: { sent: false, code: 'allowance', retry: false }, bound };
+  }
   const url = statusUrl(deps, bound, number.e164, tx.orgId);
   try {
     const sent = await bound.carrier.sendText({
@@ -130,23 +144,10 @@ async function ask(
       body: text.body,
       ...(url === undefined ? {} : { statusUrl: url }),
     });
-    return { answer: { sent: true, id: sent.id, segments: sent.segments }, bound };
+    return { answer: { sent: true, id: sent.id, segments: sent.segments ?? estimate }, bound };
   } catch (error) {
     return { answer: { sent: false, code: 'carrier_error', retry: retryable(error), error }, bound };
   }
-}
-
-/** Counts a sent text's segments when the carrier gave them at once (14.4). */
-async function countSegments(
-  tx: OrgTransaction,
-  deps: SmsDeps,
-  sent: { id: string; segments: number | null },
-  bound: BoundCarrier,
-): Promise<void> {
-  if (sent.segments === null) return;
-  await deps
-    .limits()
-    .countTextSegments(tx, { carrierMessageId: sent.id, segments: sent.segments, paidBy: bound.paidBy });
 }
 
 /**
@@ -156,9 +157,9 @@ async function countSegments(
 export async function sendNow(
   tx: OrgTransaction,
   deps: SmsDeps,
-  input: { messageId: string; number: NumberRow; to: string; body: string },
-): Promise<{ sent: true; carrierMessageId: string; segments: number | null } | { sent: false; code: FailureCode }> {
-  const { answer, bound } = await ask(tx, deps, input.number, { to: input.to, body: input.body });
+  input: { messageId: string; number: NumberRow; to: string; body: string; sourceModule: string | null },
+): Promise<{ sent: true; carrierMessageId: string; segments: number } | { sent: false; code: FailureCode }> {
+  const { answer, bound } = await ask(tx, deps, input.number, input);
   const at = deps.now();
   if (!answer.sent) {
     deps.logger().warn('sms.send_failed', {
@@ -189,7 +190,13 @@ export async function sendNow(
       bound: ready,
     }),
   );
-  await countSegments(tx, deps, answer, ready);
+  await countSent(tx, deps, {
+    messageId: input.messageId,
+    sourceModule: input.sourceModule,
+    segments: answer.segments,
+    paidBy: ready.paidBy,
+    carrier: ready.carrierId,
+  });
   return { sent: true, carrierMessageId: answer.id, segments: answer.segments };
 }
 
@@ -247,7 +254,9 @@ export async function deliverQueued(
       );
       return { kind: 'failed' };
     }
-    const check = await deps.limits().checkUse(tx, { kind: 'text_segment', paidBy: bound.paidBy });
+    // A claim code goes at once, never through this job, so every text here is held for.
+    const use = textUse('text_sent', row.id, estimateSegments(row.body), bound.paidBy);
+    const check = await deps.limits().holdUse(tx, use);
     if (!check.allowed) {
       await scoped(tx, (trx) =>
         setStatus(tx, trx, row.id, { status: 'failed', at: deps.now(), errorCode: 'allowance', bound }),
@@ -275,7 +284,7 @@ export async function deliverQueued(
       body: row.body,
       ...(url === undefined ? {} : { statusUrl: url }),
     });
-    answer = { sent: true, id: sent.id, segments: sent.segments };
+    answer = { sent: true, id: sent.id, segments: sent.segments ?? estimateSegments(row.body) };
   } catch (error) {
     answer = { sent: false, code: 'carrier_error', retry: retryable(error), error };
   }
@@ -295,7 +304,13 @@ export async function deliverQueued(
           bound,
         }),
       );
-      await countSegments(tx, deps, answer, bound);
+      await countSent(tx, deps, {
+        messageId: row.id,
+        sourceModule: row.source_module,
+        segments: answer.segments,
+        paidBy: bound.paidBy,
+        carrier: bound.carrierId,
+      });
       return 'sent' as const;
     }
     deps.logger().warn('sms.send_failed', {
@@ -305,6 +320,7 @@ export async function deliverQueued(
       carrier: bound.carrierId,
       ...(answer.error === undefined ? {} : { error: errorText(answer.error) }),
     });
+    await deps.limits().releaseUse(tx, { kind: 'text_sent', source: { module: 'sms', id: row.id } });
     if (answer.retry && !lastAttempt) {
       await scoped(tx, (trx) => setStatus(tx, trx, row.id, { status: 'queued', at }));
       return 'retry' as const;

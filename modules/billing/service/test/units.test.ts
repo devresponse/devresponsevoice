@@ -1,10 +1,7 @@
-// The cycle arithmetic (BL-6), the local cycle date of the events (contracts Q35) and the wrap-up
-// when nothing is left (14.5 "During a call").
+// How months follow each other (BL-6), and the local date of the events (contracts Q35).
 
-import { CALL_TIMING } from '@devresponse/voice-contracts';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { addMonths, localDate, nextCycle } from '../src/plans.ts';
-import { wrapUpFor } from '../src/wrap-up.ts';
+import { addMonths, localDate, nextCycle } from '../src/months.ts';
 
 describe('cycles (BL-6)', () => {
   const cases: Array<{ name: string; end: string; anchor: string; next: string }> = [
@@ -56,35 +53,4 @@ describe('cycles (BL-6)', () => {
     expect(localDate(new Date('2026-12-15T03:00:00Z'), 'America/Toronto')).toBe('2026-12-14');
     expect(localDate(new Date('2026-12-15T03:00:00Z'), 'Europe/Paris')).toBe('2026-12-15');
   });
-});
-
-describe('wrapUpFor (14.5 "During a call")', () => {
-  const now = new Date('2026-12-09T15:00:00Z');
-  const hangUpBy = new Date(now.getTime() + CALL_TIMING.NO_MINUTES_WRAP_UP_MS);
-  const cases: Array<{ name: string; secondsLeft: number | null; since: Date | null; want: unknown }> = [
-    {
-      name: 'nothing limits the call',
-      secondsLeft: null,
-      since: null,
-      want: { action: 'continue', checkAgainInMs: null },
-    },
-    { name: 'time is left', secondsLeft: 90, since: null, want: { action: 'continue', checkAgainInMs: 90_000 } },
-    {
-      name: 'nothing is left: warn, and hang up within 60 s',
-      secondsLeft: 0,
-      since: null,
-      want: { action: 'wrap_up', warn: true, hangUpBy },
-    },
-    {
-      name: 'already wrapping up: keep the first deadline, no second warning',
-      secondsLeft: 0,
-      since: new Date(now.getTime() - 20_000),
-      want: { action: 'wrap_up', warn: false, hangUpBy: new Date(now.getTime() + 40_000) },
-    },
-  ];
-  for (const { name, secondsLeft, since, want } of cases) {
-    it(name, () => {
-      expect(wrapUpFor({ secondsLeft }, now, since)).toEqual(want);
-    });
-  }
 });

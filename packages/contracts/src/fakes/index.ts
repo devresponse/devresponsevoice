@@ -4,6 +4,7 @@
 
 export * from './adapter-lookup.ts';
 export * from './appointments.ts';
+export * from './billing-catalog.ts';
 export * from './billing-limits.ts';
 export * from './billing-provider.ts';
 export * from './blob-store.ts';

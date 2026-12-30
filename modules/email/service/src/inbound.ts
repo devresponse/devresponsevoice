@@ -6,13 +6,13 @@
 // whose mail it names in In-Reply-To or References (by Message-ID, or by the vendor's ID a Message-ID
 // was made from), else the latest thread with the same sender and subject in the last 60 days, else a
 // new one, and the thread takes the contact core gives the sender's address. A repeated post of the
-// same Message-ID is answered as stored.
+// same Message-ID is answered as stored. The billing module records each mail kept, which is free.
 //
 // The same webhook takes a bounce or a complaint about a mail the mailbox sent: the addresses go on
 // the organization's suppression list, and the mail is marked bounced.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { ApiProblem, fieldError, type Services } from '@devresponse/voice-api-kit';
+import { ApiProblem, domain, fieldError, type Services } from '@devresponse/voice-api-kit';
 import type { OrgId } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
@@ -292,8 +292,8 @@ export async function receiveMail(
   const inReplyTo = messageIdsOf(mail.in_reply_to ?? null)[0] ?? null;
   const subject = mail.subject?.replace(/[\r\n]+/g, ' ').trim() || null;
   const subjectNorm = normalizeSubject(subject);
-  const outcome = await withOrg(s.db, orgId, (tx) =>
-    scoped(tx, async (trx): Promise<InboundOutcome> => {
+  const outcome = await withOrg(s.db, orgId, async (tx) => {
+    const kept = await scoped(tx, async (trx): Promise<InboundOutcome> => {
       const again = await existing(trx, mailbox.id, header);
       if (again !== undefined) return { status: 'duplicate', message_id: again.id, thread_id: again.thread_id };
       const found = await findThread(trx, mailbox.id, {
@@ -382,8 +382,19 @@ export async function receiveMail(
       await emitMessages(tx, trx, EMAIL_EVENTS.messageReceived, [id]);
       await emitThread(tx, trx, threadId);
       return { status: 'stored', message_id: id, thread_id: threadId };
-    }),
-  );
+    });
+    if (kept.status === 'stored') {
+      await domain(s, 'limits').countUse(tx, {
+        kind: 'email_received',
+        source: { module: 'email', id },
+        quantity: 1,
+        paidBy: 'deployment',
+        // The mail service that posts it is the deployment's, and the webhook doesn't say which.
+        vendor: 'email_webhook',
+      });
+    }
+    return kept;
+  });
   if (outcome.status === 'duplicate') await deleteMessageObjects(s.adapters, orgId, id).catch(() => undefined);
   return outcome;
 }

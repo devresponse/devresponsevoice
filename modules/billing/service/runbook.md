@@ -6,9 +6,9 @@ A release changed a tier, price, pack or credit rate that the database already h
 
 ## Put an organization on a managed plan, or end it
 
-`PUT /v1/ops/billing/accounts/{org}/managed` with `{ "allowances": { "voice_minutes", "text_segments", "transfers", "phone_numbers" }, "call_limit_seconds"? }` (needs `voice.ops.manage` and `voice.billing.manage`). The cycle and what it counted stay: new allowances apply from the next check on. A first PUT turns outbound on (`all`); turn it off with `PATCH /v1/ops/orgs/{id}` (`outbound_allowed: false`). An organization with a paid subscription answers 409: cancel it first. `DELETE` on the same path ends the plan: Free limits and outbound off at once, calls in progress untouched.
+`PUT /v1/ops/billing/accounts/{org}/managed` with `{ "allowances": { "voice_minutes", "text_segments", "transfers", "phone_numbers", "ai_credits"? }, "call_limit_seconds"? }` (needs `voice.ops.manage` and `voice.billing.manage`). The month's credits are `ai_credits`, or what the minutes, texts and transfers cost when it is left out. The month and what it counted stay: the credits still unused change to match at once. A first PUT turns outbound on (`all`); turn it off with `PATCH /v1/ops/orgs/{id}` (`outbound_allowed: false`). An organization with a paid subscription or on a trial answers 409: end it first. `DELETE` on the same path ends the plan: Free limits and outbound off at once, calls in progress untouched.
 
-## `no billing managers to tell about an allowance or the spending cap`
+## `no billing managers to tell about the AI credits`
 
 The kit lists nobody with `voice.billing.manage` for the organization. The alert (its `kind`) is still on the organization's event stream and webhooks. Tell its contact by hand and ask them to name a billing manager in the kit.
 
@@ -16,13 +16,17 @@ The kit lists nobody with `voice.billing.manage` for the organization. The alert
 
 `limits.email_alert` retries for about 10 hours, then goes to the dead letters (`GET /v1/ops/jobs?status=failed`). It fails while the kit's people lookup can't answer or the email vendor refuses. Fix the cause, then `POST /v1/ops/jobs/{id}/retry`. Alerts not yet emailed stay in `billing.alerts` with `emailed_at` null, and `limits.email_alerts` sends them again every minute.
 
-## An organization says calls go to its safety net
+## An organization says calls go to its safety net, or texts and AI replies stopped
 
-Read its account: `GET /v1/ops/billing/accounts?state=…` shows its usage, its allowances and its call limit. Calls are refused when the organization is suspended, when the allowance is used up and the plan doesn't allow overage (`out_of_minutes`), or when the overage reached its spending cap (`cap_reached`). On a managed account, raise the allowances with PUT. Own-key calls are never refused for minutes.
+Its credits are used up or held, or it is suspended. Read its account: `GET /v1/ops/billing/accounts` once step 3 of the build plan is live; until then, in the database: `select kind, remaining_milli, expires_at, closed_at from billing.credit_lots where org_id = '…'` and `select * from billing.credit_holds where org_id = '…'` (thousandths of a credit). A refused call has the outcome `out_of_minutes` or `suspended`, a refused text or email the error `allowance` or `allowance_used`, and a refused chat reply is an instant answer. On a managed account, raise the credits with PUT. An own voice key costs credits too, though fewer.
 
-## An organization stays refused after its cycle ended
+## Credits stay held
 
-The cycle moves on only when `BillingLimits.rollCycle` runs for it: `limits.roll_cycles` sends `limits.roll_cycle` every 5 minutes for each organization whose cycle has ended. If one is stuck, look for a failed `limits.roll_cycle` in `GET /v1/ops/jobs?status=failed` and retry it. Until then, refused reservations answer a retry within a minute, and checks read the ended cycle's counters.
+A hold lapses 15 minutes after it was last renewed, so a process that died gives its credits back by itself. If the holds of a call that is over keep being renewed, a runner still follows it (runbook of `modules/calls/runner`).
+
+## An organization stays without credits after its month ended
+
+The month moves on only when `BillingLimits.rollCycle` runs for it: `limits.roll_cycles` sends `limits.roll_cycle` every 5 minutes for each organization whose month has ended. If one is stuck, look for a failed `limits.roll_cycle` in `GET /v1/ops/jobs?status=failed` and retry it. The ended month's unused credits still work for 24 hours.
 
 ## Locks
 

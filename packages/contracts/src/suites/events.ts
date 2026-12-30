@@ -152,8 +152,8 @@ export const EVENT_PAYLOAD_SAMPLES: { readonly [T in EventType]: EventData<T> } 
   },
   'knowledge_document.deleted': { document_id: 'doc_6', deletion_id: 'del_2' },
   'billing.plan_changed': { plan: 'pro', previous_plan: 'starter', interval: 'month', state: 'active' },
-  'billing.allowance_80': { cycle: '2026-11-18', allowance: 'voice', used: 24000, included: 30000 },
-  'billing.allowance_exhausted': { cycle: '2026-11-18', allowance: 'text_segments', used: 50, included: 50 },
+  'billing.allowance_80': { cycle: '2026-11-18', allowance: 'credits', used: 4800, included: 6000 },
+  'billing.allowance_exhausted': { cycle: '2026-11-18', allowance: 'credits', used: 6000, included: 6000 },
   'billing.cap_reached': {
     cycle: '2026-11-18',
     cap: { amount_minor: 5000, currency: 'CAD' },

@@ -59,7 +59,7 @@ function appointmentFakes(
     consent: { optedOut: async (tx, phone) => optedOut.has(`${tx.orgId} ${phone}`) },
     limits: {
       checkUse: async (tx, input): Promise<AllowanceUseCheck> => {
-        const reason = input.kind === 'text_segment' ? textRefusals.get(tx.orgId) : undefined;
+        const reason = input.kind === 'text_sent' ? textRefusals.get(tx.orgId) : undefined;
         return reason === undefined ? { allowed: true } : { allowed: false, reason };
       },
     },

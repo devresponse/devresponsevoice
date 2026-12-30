@@ -2,10 +2,11 @@
 // while an answer streams: the facts are read in one short transaction before it, and the answer is
 // stored in another after it.
 //
-// On a widget with AI answers: the reply is counted, the model asked, and its words passed on as they
-// come. Whatever stops that before the first word (the allowance, the day's limit, the model) leads to
-// an instant answer instead. After the first word there is no going back: what the visitor saw is
-// stored, and the run ends in an error.
+// On a widget with AI answers: the reply is counted and its credit held, the model asked, and its words
+// passed on as they come. Whatever stops that before the first word (no credits, a limit, the model)
+// leads to an instant answer instead. After the first word there is no going back: what the visitor saw
+// is stored, and the run ends in an error. The credit is charged with the answer stored; an answer that
+// broke off costs nothing.
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import {
@@ -18,7 +19,15 @@ import {
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { withOrg } from '@devresponse/voice-db';
-import { giveBackReply, type Reservation, reserveReply } from './allowance.ts';
+import {
+  countInstantAnswer,
+  countReply,
+  giveBackReply,
+  holdReply,
+  type Reservation,
+  releaseReply,
+  reserveReply,
+} from './allowance.ts';
 import { finishAnswer, type MessageRow, type Session, type StoredAnswer } from './conversations.ts';
 import { type Answer, courtesy, type Facts, instantAnswer, sourcesOf } from './instant.ts';
 import { MAX_OUTPUT_TOKENS, PASSAGE_TOKENS, systemPrompt, turnsOf } from './prompt.ts';
@@ -76,21 +85,28 @@ async function gather(s: Services, session: Session, query: string, keywordOnly:
   });
 }
 
-/** Counts a reply and asks the model; null when the answer has to be instant. */
+/** Counts a reply, holds its credit and asks the model; null when the answer has to be instant. */
 async function openModel(
   s: Services,
   session: Session,
   question: Question,
+  messageId: string,
   signal: AbortSignal,
-): Promise<{ answer: ChatModelAnswer; reservation: Reservation; facts: Facts } | null> {
+): Promise<{ answer: ChatModelAnswer; vendor: string; reservation: Reservation; facts: Facts } | null> {
   const reservation = await reserveReply(s.db, session.orgId, s.now());
   if (reservation === null) return null;
+  let held = false;
   try {
+    held = await holdReply(s, session.orgId, messageId);
+    if (!held) {
+      await giveBackReply(s.db, reservation);
+      return null;
+    }
     const { facts, agent } = await gather(s, session, searchQuery(question), false);
-    const answer = await domain(s, 'failover').withFailover(
+    const { vendor, answer } = await domain(s, 'failover').withFailover(
       'llm.chat',
-      (model) =>
-        model.open({
+      async (model) => {
+        const answer = await model.open({
           purpose: 'chat.answer',
           system: systemPrompt({
             orgName: session.orgName,
@@ -103,12 +119,15 @@ async function openModel(
           firstTextTimeoutMs: FIRST_TEXT_TIMEOUT_MS,
           timeoutMs: ANSWER_TIMEOUT_MS,
           signal,
-        }),
+        });
+        return { vendor: model.id, answer };
+      },
       { orgId: session.orgId },
     );
-    return { answer, reservation, facts };
+    return { answer, vendor, reservation, facts };
   } catch (error) {
     await giveBackReply(s.db, reservation);
+    if (held) await releaseReply(s, session.orgId, messageId);
     s.logger.warn('chat: no AI answer, so an instant one', {
       org_id: session.orgId,
       kind: isVendorError(error) ? error.kind : 'internal',
@@ -140,10 +159,17 @@ export async function* answerEvents(
   const words = WORDS[conversation.language];
   const messageId = newId('chatMessage');
   let stored = false;
-  const store = async (answer: Omit<StoredAnswer, 'id'> | null): Promise<void> => {
+  // `vendor` is who made an answer to charge for.
+  const store = async (answer: Omit<StoredAnswer, 'id'> | null, vendor?: string): Promise<void> => {
     if (stored) return;
     stored = true;
-    await withOrg(s.db, orgId, (tx) => finishAnswer(tx, session, answer && { id: messageId, ...answer }, s.now()));
+    await withOrg(s.db, orgId, async (tx) => {
+      await finishAnswer(tx, session, answer && { id: messageId, ...answer }, s.now());
+      if (answer?.ai != null && vendor !== undefined) {
+        await countReply(s, tx, messageId, { vendor, paidBy: answer.ai.paidBy });
+      }
+      if (answer?.answeredBy === 'instant') await countInstantAnswer(s, tx, messageId);
+    });
   };
 
   try {
@@ -154,18 +180,21 @@ export async function* answerEvents(
     // Only the team can answer this, so no model is asked.
     if (wanted === 'message') instant = { text: words.offerMessage, answeredBy: 'instant', sources: [] };
     if (instant === null && session.widget.answer_level === 'ai') {
-      const opened = await openModel(s, session, question, signal);
+      const opened = await openModel(s, session, question, messageId, signal);
       if (opened !== null) {
         let text = '';
         let usage: ChatModelUsage | null = null;
         const ai = { model: opened.answer.model, paidBy: opened.answer.paidBy };
-        const partial = () =>
-          store(
-            text.trim() === ''
-              ? null
-              : { text, answeredBy: 'ai', sources: sourcesOf(text, opened.facts.passages), ai: { ...ai, usage } },
-          );
         let failed = false;
+        const partial = async () => {
+          const said = text.trim() !== '';
+          const sources = sourcesOf(text, opened.facts.passages);
+          await store(
+            said ? { text, answeredBy: 'ai', sources, ai: { ...ai, usage } } : null,
+            failed ? undefined : opened.vendor,
+          );
+          if (!said || failed) await releaseReply(s, orgId, messageId);
+        };
         try {
           for await (const event of opened.answer.events) {
             if (event.type === 'end') {
@@ -202,6 +231,7 @@ export async function* answerEvents(
         }
         // It ended without a word: refused, or empty. The visitor gets an instant answer.
         await giveBackReply(s.db, opened.reservation);
+        await releaseReply(s, orgId, messageId);
       }
     }
     if (instant === null) {

@@ -300,13 +300,16 @@ const BillingPlanChangedData = z.strictObject({
   state: BillingAccountStateSchema,
 });
 
-/** `billing.allowance_80` and `billing.allowance_exhausted`: 80% and 100% of an allowance (14.5). */
+/**
+ * `billing.allowance_80`: 80% of the month's AI credits are used; `billing.allowance_exhausted`: none of
+ * any kind are left (docs/design/billing-design.md, section 5).
+ */
 const BillingAllowanceData = z.strictObject({
   /** The cycle's first day: cycles start on the subscription date (BL-6). */
   cycle: LocalDateSchema,
-  /** The allowances a plan includes (14.3): voice time, text segments, call transfers. */
-  allowance: z.enum(['voice', 'text_segments', 'transfers']),
-  /** In the allowance's unit: seconds for voice (14.7 `billing_periods`), else segments or transfers. */
+  /** `credits`; the others are of events from before AI credits. */
+  allowance: z.enum(['credits', 'voice', 'text_segments', 'transfers']),
+  /** Whole credits, rounded down; for the others seconds, segments or transfers. */
   used: Count,
   included: Count,
 });
@@ -682,7 +685,7 @@ export const EVENT_CATALOG = {
     operatorStream: false,
     webhook: true,
     section: '14.5, 14.6',
-    description: '80% of an allowance is used this cycle; billing managers are emailed (14.5).',
+    description: "80% of the month's AI credits are used; billing managers are emailed.",
     payload: BillingAllowanceData,
   }),
   'billing.allowance_exhausted': defineEvent({
@@ -691,7 +694,7 @@ export const EVENT_CATALOG = {
     operatorStream: false,
     webhook: true,
     section: '14.5, 14.6',
-    description: 'An allowance is used up this cycle; billing managers are emailed (14.5).',
+    description: 'No AI credits are left; billing managers are emailed.',
     payload: BillingAllowanceData,
   }),
   'billing.cap_reached': defineEvent({
@@ -700,7 +703,7 @@ export const EVENT_CATALOG = {
     operatorStream: false,
     webhook: true,
     section: '14.5, 14.6; BL-8',
-    description: "Overage reached the organization's spending cap; billing managers are emailed (14.5).",
+    description: "Overage reached the organization's spending cap. Not sent any more: AI credits replaced overage.",
     payload: BillingCapReachedData,
   }),
   'billing.past_due': defineEvent({

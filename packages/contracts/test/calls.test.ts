@@ -7,7 +7,7 @@ import type { CallContext, OrgId } from '../src/common.ts';
 import type { AllowanceUseRefusal } from '../src/domains/billing-limits.ts';
 import type { CallTransferTarget } from '../src/domains/calls.ts';
 import { DomainError } from '../src/domains/errors.ts';
-import { FAKE_BILLING_LIMITS_FREE_PLAN, FakeBillingLimits } from '../src/fakes/billing-limits.ts';
+import { FakeBillingLimits } from '../src/fakes/billing-limits.ts';
 import { FakeCallCommands } from '../src/fakes/calls.ts';
 import { fakeOrgTransaction } from '../src/fakes/org-transaction.ts';
 import { type CallCommandsDriver, callCommandsContract } from '../src/suites/calls.ts';
@@ -59,11 +59,11 @@ function call(orgId: OrgId = ORG, callId = 'call_1'): CallContext {
 }
 
 describe('FakeCallCommands', () => {
-  it('with a FakeBillingLimits, a Free organization that used its transfers is told to take a message, and an organization with transfers left transfers (14.3 Free; QUESTIONS.md Q237)', async () => {
+  it('with a FakeBillingLimits, an organization with no credits left is told to take a message, and one with credits transfers (QUESTIONS.md Q237)', async () => {
     const limits = new FakeBillingLimits();
     const fake = new FakeCallCommands({ limits });
     const free = 'org_free';
-    limits.seedAccount(free, { state: 'free', used: { transfers: FAKE_BILLING_LIMITS_FREE_PLAN.transfers } });
+    limits.seedAccount(free, { state: 'free', remainingMilli: 0 });
     for (const orgId of [free, ORG])
       fake.setTransferTargets(orgId, 'agt_1', [{ name: 'Front desk', number: '+15145550110' }]);
     const ask = (orgId: OrgId) =>

@@ -69,3 +69,7 @@ An app sends an account's messages to one address, so a second connection would 
 ## Q16. Which browsers does the website widget support?
 
 The design names none. Reading: those with constructed style sheets and `color-mix`, so Safari and iOS 16.4, Chrome and Edge 111, Firefox 113, and later. In an older one the site shows no chat button and its console says why; nothing else on the site changes.
+
+## Q17. What becomes of the 300 free AI replies a month?
+
+The billing design (`docs/design/billing-design.md`) has one balance of AI credits for everything, and one credit pays for a chat reply. Reading: the credits replace the default monthly number, so a paid tier isn't stopped at 300; the platform's daily limit stays, because it protects the operator's bill; and a number the operator set for one organization stays as a limit on top of its credits. A reply on the organization's own model key costs no credit. One that broke off after its first word is kept as the visitor saw it, and costs nothing.

@@ -45,7 +45,11 @@ let api: TestApi;
 function managed(orgId: string, phoneNumbers: number): void {
   limits.seedAccount(orgId, {
     state: 'managed',
-    plan: { voiceMinutes: 100, textSegments: 10, transfers: 5, phoneNumbers, outbound: 'all', overage: null },
+    managed: {
+      allowances: { voiceMinutes: 100, textSegments: 10, transfers: 5, phoneNumbers },
+      callLimitSeconds: null,
+      outboundAllowed: true,
+    },
   });
 }
 

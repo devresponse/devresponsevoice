@@ -8,9 +8,10 @@
 //   gives the number. A text that is only an opt-out word (words.ts) puts the number on this business
 //   number's STOP list (sms.opt_outs) and withdraws consent to texts, for every purpose (11.3
 //   "Opt-out"), through the consent service. START or UNSTOP takes it off the list again.
-// - `sms.status`: the text's status moves forward (sent, delivered, undelivered, failed), and its
-//   settled segments are counted by the limits (BillingLimits.countTextSegments, 14.4), also for a
-//   text sent before the sms module kept texts.
+//   Its segments cost credits (credits.ts), and it is kept also when none are left.
+// - `sms.status`: the text's status moves forward (sent, delivered, undelivered, failed), and what it
+//   cost is corrected to the segments the carrier settled; a text that failed costs nothing, one that
+//   went but wasn't delivered stays charged, as the carrier charges it.
 //
 // A webhook the carrier sends twice is applied once: a received text by its carrier message ID, a
 // status because it never moves a text backwards and a recount replaces the count. Log lines never
@@ -26,6 +27,7 @@ import {
 } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
+import { countSent, estimateSegments, textUse } from './credits.ts';
 import type { SmsDeps } from './deps.ts';
 import { emitMessage, emitThread, SMS_EVENTS } from './events.ts';
 import { scoped } from './scope.ts';
@@ -81,10 +83,11 @@ async function received(deps: SmsDeps, carrier: string, hook: VerifiedHook, even
     return;
   }
   const from = event.from;
+  const segments = estimateSegments(event.body);
   const optOut = isOptOut(event.body);
   const optIn = !optOut && isOptIn(event.body);
   const applied = await withOrg(deps.db, number.org_id, async (tx) => {
-    const kept = await scoped(tx, async (trx) => {
+    const kept = await scoped(tx, async (trx): Promise<string | null> => {
       const at = hook.receivedAt;
       const id = newPrefixedId(MESSAGE_ID_PREFIX);
       const repeat = await trx
@@ -93,7 +96,7 @@ async function received(deps: SmsDeps, carrier: string, hook: VerifiedHook, even
         .where('carrier', '=', carrier)
         .where('carrier_message_id', '=', event.messageId)
         .executeTakeFirst();
-      if (repeat !== undefined) return false;
+      if (repeat !== undefined) return null;
       const thread = await touchThread(tx, trx, { orgId: number.org_id, phoneNumberId: number.id, other: from, at });
       await trx
         .insertInto('sms.messages')
@@ -103,6 +106,7 @@ async function received(deps: SmsDeps, carrier: string, hook: VerifiedHook, even
           thread_id: thread.id,
           direction: 'inbound',
           body: event.body,
+          segments,
           status: 'received',
           carrier,
           carrier_message_id: event.messageId,
@@ -142,10 +146,15 @@ async function received(deps: SmsDeps, carrier: string, hook: VerifiedHook, even
           await emitThread(tx, trx, thread.id);
         }
       }
-      return true;
+      return id;
     });
-    if (kept && optOut) await withdrawConsent(deps, tx, carrier, hook, event, from);
-    return kept;
+    if (kept === null) return false;
+    await deps.limits().countUse(tx, {
+      ...textUse('text_received', kept, segments, paidBy(hook.credential)),
+      vendor: carrier,
+    });
+    if (optOut) await withdrawConsent(deps, tx, carrier, hook, event, from);
+    return true;
   });
   log.info(optOut ? 'sms.opt_out' : optIn ? 'sms.opt_in' : 'sms.received', {
     adapter: carrier,
@@ -205,19 +214,19 @@ async function status(deps: SmsDeps, carrier: string, hook: VerifiedHook, event:
     return;
   }
   await withOrg(deps.db, number.org_id, async (tx) => {
-    await scoped(tx, async (trx) => {
+    const settled = await scoped(tx, async (trx) => {
       const row = await trx
         .selectFrom('sms.messages')
-        .select(['id', 'status', 'segments'])
+        .select(['id', 'status', 'segments', 'source_module'])
         .where('carrier', '=', carrier)
         .where('carrier_message_id', '=', event.messageId)
         .where('direction', '=', 'outbound')
         .forUpdate()
         .executeTakeFirst();
-      if (row === undefined) return;
+      if (row === undefined) return null;
       const forward = (REACHED[event.status] ?? 0) > (REACHED[row.status] ?? 0);
       const segments = event.segments !== null && event.segments !== row.segments ? event.segments : null;
-      if (!forward && segments === null) return;
+      if (!forward && segments === null) return null;
       await trx
         .updateTable('sms.messages')
         .set({
@@ -230,13 +239,16 @@ async function status(deps: SmsDeps, carrier: string, hook: VerifiedHook, event:
         .where('id', '=', row.id)
         .execute();
       await emitMessage(tx, trx, SMS_EVENTS.messageUpdated, row.id);
+      const failed = (forward ? event.status : row.status) === 'failed';
+      return { id: row.id, sourceModule: row.source_module, segments: failed ? 0 : (segments ?? row.segments) };
     });
-    if (event.segments !== null) {
-      await deps.limits().countTextSegments(tx, {
-        carrierMessageId: event.messageId,
-        segments: event.segments,
-        paidBy: paidBy(hook.credential),
-      });
-    }
+    if (settled === null) return;
+    await countSent(tx, deps, {
+      messageId: settled.id,
+      sourceModule: settled.sourceModule,
+      segments: settled.segments,
+      paidBy: paidBy(hook.credential),
+      carrier,
+    });
   });
 }

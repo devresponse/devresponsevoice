@@ -1,25 +1,24 @@
-// BillingLimits (W1-LIM; 14.4 "What counts", 14.5 "Limits and the account's states") in memory, for
-// the tests of its callers: call setup (W1-SETUP), the dialer (W2-DIAL), the runner's clock (W1-RUN)
-// and TaskService. Each organization's account is seeded with its state, plan, cycle, cap and what
-// the cycle has counted (seedAccount); the fake keeps the counters, the calls in progress and the
-// 14.5 state table against its clock. It passes billingLimitsContract (suites/billing-limits.ts).
+// BillingLimits in memory (docs/design/billing-design.md, sections 3 and 5), for the tests of its
+// callers: call setup, the dialer, the runner's clock, texts, chats and email. Each organization's
+// account is seeded with its state, tier, month and credits (seedAccount). It passes
+// billingLimitsContract (suites/billing-limits.ts).
 //
-// Cycles: roll-over is BillingLimits.rollCycle, which W1-LIM's own job runs (BL-6; QUESTIONS.md Q236).
-// The fake also stands in for that job, so its callers' tests can run past a cycle's end: when the
-// clock reaches the cycle's end, it opens the next monthly cycle with its counters at zero. A test can
-// hold an organization's cycle instead (holdCycle), as when the job hasn't run yet: the fake then
-// reads and counts into the ended cycle, as W1-LIM's service does, until rollCycle is called, and a reservation refused for the minutes answers now plus
-// a short delay, never the past cycle end (OutboundReservation.nextAttemptAt; QUESTIONS.md Q159). An
-// organization never seeded is on Free (14.5 `free`), its cycle starting when the fake first reads it.
+// Months: rollCycle opens the next one, which the module's own job runs. The fake also stands in for
+// that job, so its callers' tests can run past a month's end: when the clock reaches it, the next
+// month opens. A test can hold an organization's month instead (holdCycle), as before the job has run.
+// An organization never seeded is on Free, its month starting when the fake first reads it.
 
-import type { CallId, Direction, Money, OrgId, OrgTransaction, PaidBy } from '../common.ts';
+import type { CallId, OrgId, OrgTransaction, PaidBy } from '../common.ts';
+import { BILLING_CREDITS, BILLING_LIMITS, BILLING_METERING, OUTBOUND_CAPS, OUTBOUND_DIALING } from '../constants.ts';
 import {
-  BILLING_LIMITS,
-  BILLING_METERING,
-  OUTBOUND_CAPS,
-  OUTBOUND_DIALING,
-  PLAN_CALL_LIMIT_SECONDS,
-} from '../constants.ts';
+  type BillingCatalog,
+  type CatalogPlanVersion,
+  type CreditRate,
+  creditPrice,
+  FREE_PLAN_KEY,
+  MILLI_PER_CREDIT,
+  unitsFor,
+} from '../domains/billing-catalog.ts';
 import {
   type AllowanceUseCheck,
   type AllowanceUseInput,
@@ -30,182 +29,131 @@ import {
   type CallClockInput,
   type CallClockReading,
   type CountableCallUsage,
-  type CountableTextSegments,
+  type CountableUse,
   type CountedCallUsage,
+  type CountedUse,
   type InboundLimitCheck,
   type InboundLimitInput,
   type ManagedTerms,
   type ManagedTermsChanges,
+  type MeteredUse,
+  type MeteredUseKind,
+  managedCreditsMilli,
   type OutboundReservation,
   type OutboundReservationInput,
   type OutboundReservationRefusal,
 } from '../domains/billing-limits.ts';
 import { DomainError } from '../domains/errors.ts';
-import type { BillingLimitsAccountSeed, BillingLimitsPlanSeed } from '../suites/billing-limits.ts';
+import type { BillingLimitsAccountSeed } from '../suites/billing-limits.ts';
 import { BillingAccountStateSchema } from '../vendors/billing-provider.ts';
+import { FAKE_BILLING_CATALOG, planOnSale, rateOf } from './billing-catalog.ts';
 import { REFERENCE_MAY_CALL_SHORT_DELAYS_MS } from './rules.ts';
 
 /** Where the fake's default clock stands still: 2026-01-01T00:00:00Z. */
 const FAKE_LIMITS_EPOCH_MS = Date.UTC(2026, 0, 1);
 const DAY_MS = 86_400_000;
 const GRACE_MS = BILLING_LIMITS.PAST_DUE_GRACE_DAYS * DAY_MS;
-/** The dialer's reservation (14.5: "Reserves 5 minutes"). */
 const RESERVED_SECONDS = OUTBOUND_DIALING.RESERVED_SECONDS;
-/** Overage is rated in whole minutes, rounded up over the cycle (14.4 "Overage minutes"). */
-const OVERAGE_UNIT_SECONDS = BILLING_METERING.OVERAGE_UNIT_SECONDS;
-/**
- * The short delay after now that a reservation refused for the minutes answers once its cycle has
- * ended and isn't rolled over yet (holdCycle; OutboundReservation.nextAttemptAt): the reference
- * mayCall's short delay for `outbound_minutes_cap` then. Not a design number: the fakes' own choice,
- * within the 15 minutes MayCall step 6 allows (QUESTIONS.md Q157).
- */
-const HELD_CYCLE_RETRY_MS = REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE;
+const PAID_STATES = ['trial', 'active', 'past_due', 'canceled'];
 
-/**
- * A Free plan's allowances (14.3) and call limit (IN-6): what applies on `free` and wherever 14.5 says
- * "Free limits". A call limit left out is PLAN_CALL_LIMIT_SECONDS.
- */
-type FreeAllowances = Pick<BillingLimitsPlanSeed, 'voiceMinutes' | 'textSegments' | 'transfers' | 'callLimitSeconds'>;
-
-/**
- * The Free plan of 14.3's draft launch catalog: 30 voice minutes, 10 text segments and 2 transfers a
- * cycle, and calls of up to 30 minutes (review item 47). Catalog data (W4-CAT's `billing/catalog.json`),
- * not a constant of the design: a test may pass its own with FakeBillingLimitsOptions.freePlan.
- */
-export const FAKE_BILLING_LIMITS_FREE_PLAN: FreeAllowances = {
-  voiceMinutes: 30,
-  textSegments: 10,
-  transfers: 2,
-  callLimitSeconds: PLAN_CALL_LIMIT_SECONDS,
-};
-
-/** How a FakeBillingLimits is built. */
 export interface FakeBillingLimitsOptions {
-  /**
-   * The service's clock (BillingLimits: "with the service's clock"). Default: stopped at
-   * 2026-01-01T00:00:00Z, so that runs are deterministic; a test that runs past a cycle's end or a
-   * grace period gives a clock it can move.
-   */
+  /** The service's clock. Default: stopped at 2026-01-01T00:00:00Z, so that runs are deterministic. */
   now?: () => Date;
-  /** The Free plan's allowances (14.3). Default FAKE_BILLING_LIMITS_FREE_PLAN. */
-  freePlan?: FreeAllowances;
+  /** The tiers and credit prices. Default FAKE_BILLING_CATALOG. */
+  catalog?: BillingCatalog;
 }
 
 /**
- * What FakeBillingLimits.seedAccount takes: BillingLimitsAccountSeed, the suite driver's seed, where
- * everything but `state` may be left out. Defaults: no plan (only `free` may have none), a cycle from
- * now to a month later, no cap, `pastDueSince` now on `past_due`, `paidUntil` the cycle's end on
- * `canceled` (a monthly plan, whose paid period is its cycle), no managed overage, not suspended,
- * nothing counted.
+ * What FakeBillingLimits.seedAccount takes: everything but `state` may be left out. Defaults: the Pro
+ * tier in a paid state, a month from now, paid until it ends, a trial of the catalog's days, no terms
+ * but the zero ones on `managed`, all of the month's credits left, and nothing used.
  */
-export type FakeBillingLimitsSeed = Pick<BillingLimitsAccountSeed, 'state'> &
-  Partial<Omit<BillingLimitsAccountSeed, 'state' | 'used'>> & {
-    used?: Partial<BillingLimitsAccountSeed['used']>;
-  };
+export type FakeBillingLimitsSeed = Pick<BillingLimitsAccountSeed, 'state'> & Partial<BillingLimitsAccountSeed>;
 
-/** What FakeBillingLimits.updateAccount changes; the cycle, its counters and the calls in progress stay. */
+/** What FakeBillingLimits.updateAccount changes; the month, its counters and the calls in progress stay. */
 export type FakeBillingLimitsAccountChanges = Partial<
-  Pick<
-    BillingLimitsAccountSeed,
-    'state' | 'plan' | 'cap' | 'pastDueSince' | 'paidUntil' | 'overageAllowed' | 'suspended'
-  >
+  Omit<BillingLimitsAccountSeed, 'cycleStart' | 'cycleEnd' | 'usedMilli' | 'outboundMilli'>
 >;
 
-/** A call in progress as the fake holds it (14.5): its reservation and its latest reading. */
+/** A call in progress as the fake keeps it. */
 export interface FakeBillingLimitsCall {
   callId: CallId;
-  direction: Direction;
+  direction: CallClockInput['direction'];
   paidBy: PaidBy;
-  /** The dialer's reservation: 300 s for an outbound call reserveOutbound took, else 0. */
+  /** 300 s for an outbound call reserveOutbound took, else 0. */
   reservedSeconds: number;
-  /** The latest connected seconds clock was given, rounded up to the second (14.4). */
+  /** The latest connected seconds clock was given, rounded up to the second. */
   connectedSeconds: number;
+  /** What it holds now, in thousandths of a credit. */
+  heldMilli: number;
 }
 
-type Used = BillingLimitsAccountSeed['used'];
+type Counts = Omit<
+  BillingCycleCounters,
+  | 'cycleStart'
+  | 'cycleEnd'
+  | 'includedMilli'
+  | 'remainingMilli'
+  | 'heldMilli'
+  | 'includedSeconds'
+  | 'outboundSeconds'
+  | 'heldOutboundSeconds'
+>;
+
+/** Credits with one end; null: never. */
+interface Lot {
+  milli: number;
+  endsAt: number | null;
+  month: boolean;
+}
 
 interface Account {
   state: BillingAccountEffect['state'];
-  plan: BillingLimitsPlanSeed | null;
-  cap: Money | null;
+  plan: string;
+  managed: ManagedTerms | null;
   pastDueSince: number | null;
-  /** `canceled`: the end of the period paid for, until which the paid plan applies (14.5; QUESTIONS.md Q235). */
   paidUntil: number | null;
-  overageAllowed: boolean;
+  trialEndsAt: number | null;
   suspended: boolean;
-  /** The seeded cycle's end: later cycles are whole months from it (BL-6). */
+  /** The seeded month's end: later months are whole months from it. */
   anchorEnd: number;
-  /** 0 for the seeded cycle, then one more for each cycle opened since. */
   cycleIndex: number;
   cycleStart: number;
   cycleEnd: number;
-  used: Used;
-  live: Map<CallId, FakeBillingLimitsCall>;
-  /** Calls reserveOutbound reserved for, so a second reservation answers the first (reserveOutbound). */
+  /** Whether the month's credits have come. */
+  credited: boolean;
+  includedMilli: number;
+  outboundMilli: number;
+  counts: Counts;
+  lots: Lot[];
+  holds: Map<string, { milli: number; until: number }>;
+  live: Map<CallId, Omit<FakeBillingLimitsCall, 'heldMilli'>>;
   reserved: Set<CallId>;
   counted: Map<CallId, CountedCallUsage>;
-  /** Each text's last count, so a later one moves the counter by the difference (14.4). */
-  texts: Map<string, { segments: number; paidBy: PaidBy }>;
+  uses: Map<string, CountableUse & CountedUse & { cycleIndex: number; at: number }>;
 }
 
-/** What the account may still use now. */
-interface Balance {
-  includedSeconds: number;
-  allowanceLeft: number;
-  /** What the cap still allows past the allowance, in whole overage minutes' seconds; Infinity with no limit, 0 without overage. */
-  capRoom: number;
-  /** Outbound's share of the included seconds (14.4: at most 50%). */
-  shareSeconds: number;
-}
+const PRICED = {
+  text_sent: 'text_sent',
+  text_received: 'text_received',
+  ai_chat_reply: 'ai_chat_reply',
+  ai_email_reply: 'ai_email_reply',
+  ai_text_reply: 'ai_text_reply',
+} as const;
 
 /**
- * BillingLimits in memory (W1-LIM; 14.4, 14.5).
- *
- * - Effect: the 14.5 table (BillingAccountEffect), from the seeded state, `pastDueSince` (7 days of
- *   grace) and a `canceled` account's `paidUntil`, the end of the period it paid for, which is the
- *   end of the cycle it was canceled in unless the seed or the update says otherwise (a yearly plan).
- * - checkUse: one more text segment or transfer, by BillingLimits.checkUse's five steps, on the
- *   counted usage only.
- * - rollCycle: opens the cycle the clock falls in, also for a held organization, and answers its
- *   counters.
- * - Balance: the allowance left (the plan's, the operator's or the Free plan's minutes, by `limits`),
- *   plus, where overage is allowed (`overageAllowed`, for inbound and outbound alike), what the cap
- *   still allows: its amount less the cycle's text and transfer overage, in whole minutes at the
- *   overage rate, less the overage seconds counted. No cap, or no overage prices, is no limit. Calls
- *   in progress hold what they used, and an outbound one at least its 300 s reservation, out of that
- *   balance (own-key calls hold none of it) and out of outbound's 50% share (every outbound call,
- *   whoever pays).
- * - countCall: free calls first (rejected, an unanswered outbound call, under 10 s), then own-key
- *   seconds to `ownKeySeconds`, then the allowance, an outbound call drawing no more than what's left
- *   of the share by `outboundSeconds` of every payer; the rest is overage. `answered` is read for
- *   outbound calls only. Connected transfers always count.
- * - A suspended organization's clock reads 0 for every call, own key included, after recording the
- *   reading: it takes no calls in or out, so the runner wraps them up (BillingLimits.clock).
- * - A reservation refused for the minutes answers the cycle's end, which is after now unless a test
- *   holds the cycle past it (holdCycle); then now plus
- *   REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE (OutboundReservation.nextAttemptAt).
- *
- * - Managed terms: a managed account's seeded plan is its terms (BillingLimits.managedTerms), with no
- *   numbers when the seed gives none. changeManagedTerms edits that plan in place, keeping the cycle,
- *   its counters and the calls in progress; turning outbound on gives `all` unless it had outbound.
- *
- * Test controls: `seedAccount`, `updateAccount`, `holdCycle`, `callsInProgress`.
+ * BillingLimits in memory. Test controls: `seedAccount`, `updateAccount`, `addCredits`, `holdCycle`,
+ * `callsInProgress`, `heldKeys`.
  */
 export class FakeBillingLimits implements BillingLimits {
   readonly #now: () => Date;
-  readonly #free: FreeAllowances;
+  readonly #catalog: BillingCatalog;
   readonly #accounts = new Map<OrgId, Account>();
-  /** Organizations whose cycle stays in place past its end, as before W1-LIM's job runs rollCycle (holdCycle). */
   readonly #held = new Set<OrgId>();
 
   constructor(options: FakeBillingLimitsOptions = {}) {
     this.#now = options.now ?? (() => new Date(FAKE_LIMITS_EPOCH_MS));
-    const free = options.freePlan ?? FAKE_BILLING_LIMITS_FREE_PLAN;
-    wholeNumber('freePlan.voiceMinutes', free.voiceMinutes);
-    wholeNumber('freePlan.textSegments', free.textSegments);
-    wholeNumber('freePlan.transfers', free.transfers);
-    if (free.callLimitSeconds !== undefined) positiveWholeNumber('freePlan.callLimitSeconds', free.callLimitSeconds);
-    this.#free = { ...free };
+    this.#catalog = options.catalog ?? FAKE_BILLING_CATALOG;
   }
 
   async effect(tx: OrgTransaction): Promise<BillingAccountEffect> {
@@ -213,39 +161,39 @@ export class FakeBillingLimits implements BillingLimits {
   }
 
   async counters(tx: OrgTransaction): Promise<BillingCycleCounters> {
-    const { account, balance } = this.#read(tx);
+    const { account } = this.#read(tx);
+    const remaining = this.#remaining(account);
+    const out = rateOf(this.#catalog, 'voice_out');
     return {
       cycleStart: new Date(account.cycleStart),
       cycleEnd: new Date(account.cycleEnd),
-      includedSeconds: balance.includedSeconds,
-      ...account.used,
-      heldOutboundSeconds: outboundHeld(account, null),
+      includedMilli: account.includedMilli,
+      ...account.counts,
+      remainingMilli: remaining,
+      heldMilli: this.#heldMilli(account, null),
+      includedSeconds: unitsFor(out, account.counts.usedMilli + remaining),
+      outboundSeconds: secondsOf(out, account.outboundMilli),
+      heldOutboundSeconds: secondsOf(out, this.#outboundHeld(account, null)),
     };
   }
 
   async checkInbound(tx: OrgTransaction, input: InboundLimitInput): Promise<InboundLimitCheck> {
-    const { account, effect, balance } = this.#read(tx);
+    const { account, effect } = this.#read(tx);
     if (effect.suspended) return { allowed: false, reason: 'suspended' };
-    if (input.paidBy === 'org' || balance.capRoom === Number.POSITIVE_INFINITY) {
-      return { allowed: true, secondsLeft: null };
-    }
-    const left = balance.allowanceLeft + balance.capRoom - balanceHeld(account, null);
-    if (left > 0) return { allowed: true, secondsLeft: left };
-    return { allowed: false, reason: effect.overageAllowed ? 'cap_reached' : 'out_of_minutes' };
+    const left = unitsFor(this.#callRate('inbound', input.paidBy), this.#available(account, null));
+    return left > 0 ? { allowed: true, secondsLeft: left } : { allowed: false, reason: 'out_of_minutes' };
   }
 
   async reserveOutbound(tx: OrgTransaction, input: OutboundReservationInput): Promise<OutboundReservation> {
-    const { account, effect, balance, now } = this.#read(tx);
+    const { account, effect, now } = this.#read(tx);
     if (account.reserved.has(input.callId) || account.counted.has(input.callId)) {
       return { reserved: true, seconds: RESERVED_SECONDS };
     }
-    // The minutes come back when the cycle ends; a cycle held past its end, before rollCycle rolls it
-    // over, is tried again shortly, never at its past end (QUESTIONS.md Q126, Q157, Q159).
-    const minutesBack = account.cycleEnd > now ? account.cycleEnd : now + HELD_CYCLE_RETRY_MS;
-    const refuse = (reason: OutboundReservationRefusal, untilMinutesBack: boolean): OutboundReservation => ({
+    const back = account.cycleEnd > now ? account.cycleEnd : now + REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE;
+    const refuse = (reason: OutboundReservationRefusal, untilBack: boolean): OutboundReservation => ({
       reserved: false,
       reason,
-      nextAttemptAt: untilMinutesBack ? new Date(minutesBack) : null,
+      nextAttemptAt: untilBack ? new Date(back) : null,
     });
     if (effect.suspended) return refuse('org_suspended', false);
     if (effect.outbound === 'off') return refuse('outbound_not_in_plan', false);
@@ -256,32 +204,27 @@ export class FakeBillingLimits implements BillingLimits {
     ) {
       return refuse('purpose_not_in_plan', false);
     }
-    if (account.used.outboundSeconds + outboundHeld(account, null) + RESERVED_SECONDS > balance.shareSeconds) {
-      return refuse('outbound_minutes_cap', true);
-    }
-    if (input.paidBy === 'deployment' && balance.capRoom !== Number.POSITIVE_INFINITY) {
-      const left = balance.allowanceLeft + balance.capRoom - balanceHeld(account, null);
-      if (left < RESERVED_SECONDS)
-        return refuse(effect.overageAllowed ? 'spending_cap_reached' : 'no_minutes_left', true);
-    }
-    const reading = account.live.get(input.callId)?.connectedSeconds ?? 0;
+    const price = creditPrice(this.#callRate('outbound', input.paidBy), RESERVED_SECONDS);
+    if (price > this.#shareLeft(account, null)) return refuse('outbound_minutes_cap', true);
+    if (price > this.#available(account, null)) return refuse('no_minutes_left', true);
     account.live.set(input.callId, {
       callId: input.callId,
       direction: 'outbound',
       paidBy: input.paidBy,
       reservedSeconds: RESERVED_SECONDS,
-      connectedSeconds: reading,
+      connectedSeconds: account.live.get(input.callId)?.connectedSeconds ?? 0,
     });
     account.reserved.add(input.callId);
+    account.holds.set(callKey(input.callId), { milli: price, until: now + BILLING_CREDITS.HOLD_MS });
     return { reserved: true, seconds: RESERVED_SECONDS };
   }
 
   async clock(tx: OrgTransaction, input: CallClockInput): Promise<CallClockReading> {
-    const { account, effect, balance } = this.#read(tx);
-    if (account.counted.has(input.callId)) return { secondsLeft: 0 };
+    const { account, effect, now } = this.#read(tx);
     if (!Number.isFinite(input.connectedSeconds) || input.connectedSeconds < 0) {
       throw new TypeError('connectedSeconds must be a finite number of seconds, 0 or more');
     }
+    if (account.counted.has(input.callId)) return { secondsLeft: 0 };
     const earlier = account.live.get(input.callId);
     const used = Math.max(earlier?.connectedSeconds ?? 0, Math.ceil(input.connectedSeconds));
     account.live.set(input.callId, {
@@ -291,23 +234,30 @@ export class FakeBillingLimits implements BillingLimits {
       reservedSeconds: earlier?.reservedSeconds ?? 0,
       connectedSeconds: used,
     });
+    const rate = this.#callRate(input.direction, input.paidBy);
+    const key = callKey(input.callId);
+    const available = this.#available(account, key);
+    const wanted = Math.max(
+      creditPrice(rate, used) + BILLING_CREDITS.CALL_HOLD_AHEAD_MILLI,
+      creditPrice(rate, earlier?.reservedSeconds ?? 0),
+    );
+    account.holds.set(key, { milli: Math.min(wanted, available), until: now + BILLING_CREDITS.HOLD_MS });
     if (effect.suspended) return { secondsLeft: 0 };
-    const balanceLeft =
-      input.paidBy === 'org' || balance.capRoom === Number.POSITIVE_INFINITY
-        ? null
-        : balance.allowanceLeft + balance.capRoom - balanceHeld(account, input.callId) - used;
-    if (input.direction === 'inbound') return { secondsLeft: balanceLeft === null ? null : Math.max(0, balanceLeft) };
-    const shareLeft = balance.shareSeconds - account.used.outboundSeconds - outboundHeld(account, input.callId) - used;
-    return { secondsLeft: Math.max(0, balanceLeft === null ? shareLeft : Math.min(shareLeft, balanceLeft)) };
+    let left = unitsFor(rate, available);
+    if (input.direction === 'outbound') {
+      left = Math.min(left, unitsFor(rate, this.#shareLeft(account, input.callId)));
+    }
+    return { secondsLeft: Math.max(0, left - used) };
   }
 
   async countCall(tx: OrgTransaction, usage: CountableCallUsage): Promise<CountedCallUsage> {
-    const { account, balance } = this.#read(tx);
+    const { account } = this.#read(tx);
     const earlier = account.counted.get(usage.callId);
     if (earlier !== undefined) return { ...earlier };
     wholeNumber('billedSeconds', usage.billedSeconds);
     wholeNumber('transfersConnected', usage.transfersConnected);
     account.live.delete(usage.callId);
+    account.holds.delete(callKey(usage.callId));
     const free: CountedCallUsage['free'] = usage.rejected
       ? 'rejected'
       : usage.direction === 'outbound' && !usage.answered
@@ -315,177 +265,201 @@ export class FakeBillingLimits implements BillingLimits {
         : usage.billedSeconds < BILLING_METERING.FREE_CALL_UNDER_SECONDS
           ? 'under_10_seconds'
           : null;
+    const { counts } = account;
+    let price = 0;
+    if (free === null) {
+      price = creditPrice(this.#callRate(usage.direction, usage.paidBy), usage.billedSeconds);
+      if (usage.direction === 'outbound') account.outboundMilli += price;
+      if (usage.paidBy === 'org') counts.ownKeySeconds += usage.billedSeconds;
+      else counts.callSeconds += usage.billedSeconds;
+    }
+    counts.transfers += usage.transfersConnected;
+    price += creditPrice(rateOf(this.#catalog, 'transfer'), usage.transfersConnected);
+    const taken = this.#take(account, price);
     const result: CountedCallUsage = {
       callId: usage.callId,
-      allowanceSeconds: 0,
-      overageSeconds: 0,
-      ownKeySeconds: 0,
+      billedSeconds: usage.billedSeconds,
       transfers: usage.transfersConnected,
+      ...taken,
       free,
     };
-    if (free === null) {
-      const seconds = usage.billedSeconds;
-      if (usage.paidBy === 'org') {
-        result.ownKeySeconds = seconds;
-      } else {
-        let draw = Math.min(seconds, balance.allowanceLeft);
-        if (usage.direction === 'outbound') {
-          draw = Math.min(draw, Math.max(0, balance.shareSeconds - account.used.outboundSeconds));
-        }
-        result.allowanceSeconds = draw;
-        result.overageSeconds = seconds - draw;
-      }
-      account.used.allowanceSeconds += result.allowanceSeconds;
-      account.used.overageSeconds += result.overageSeconds;
-      account.used.ownKeySeconds += result.ownKeySeconds;
-      if (usage.direction === 'outbound') account.used.outboundSeconds += seconds;
-    }
-    account.used.transfers += result.transfers;
     account.counted.set(usage.callId, result);
     return { ...result };
   }
 
   async checkUse(tx: OrgTransaction, input: AllowanceUseInput): Promise<AllowanceUseCheck> {
-    if (input.kind !== 'text_segment' && input.kind !== 'transfer') {
-      throw new TypeError('checkUse is asked about a text_segment or a transfer');
-    }
     const { account, effect } = this.#read(tx);
     if (effect.suspended) return { allowed: false, reason: 'suspended' };
-    if (input.kind === 'text_segment' && input.paidBy === 'org') return { allowed: true };
-    const allowances = this.#allowances(account, effect);
-    const text = input.kind === 'text_segment';
-    const used = text ? account.used.textSegments : account.used.transfers;
-    if (used < (text ? allowances.textSegments : allowances.transfers)) return { allowed: true };
-    if (!effect.overageAllowed) return { allowed: false, reason: 'allowance_used' };
-    const prices = effect.limits === 'free' ? null : (account.plan?.overage ?? null);
-    if (account.cap === null || prices === null) return { allowed: true };
-    // BL-8: the cap is on all of the cycle's overage, priced as 14.4 rates it.
-    const spent =
-      Math.ceil(account.used.overageSeconds / OVERAGE_UNIT_SECONDS) * prices.perMinute.amountMinor +
-      Math.max(0, account.used.textSegments - allowances.textSegments) * prices.perTextSegment.amountMinor +
-      Math.max(0, account.used.transfers - allowances.transfers) * prices.perTransfer.amountMinor;
-    const price = text ? prices.perTextSegment.amountMinor : prices.perTransfer.amountMinor;
-    if (spent + price > account.cap.amountMinor) return { allowed: false, reason: 'cap_reached' };
+    if (input.kind === 'transfer') {
+      const price = creditPrice(rateOf(this.#catalog, 'transfer'), 1);
+      return price <= this.#remaining(account) ? { allowed: true } : { allowed: false, reason: 'allowance_used' };
+    }
+    return this.#useCheck(account, input.kind, input.quantity ?? 1, input.paidBy, null);
+  }
+
+  async usesLeft(tx: OrgTransaction, kind: MeteredUseKind): Promise<number | null> {
+    const { account } = this.#read(tx);
+    const price = this.#usePrice(kind, 1, 'deployment');
+    return price === 0 ? null : Math.floor(this.#available(account, null) / price);
+  }
+
+  async holdUse(tx: OrgTransaction, use: MeteredUse): Promise<AllowanceUseCheck> {
+    const { account, effect, now } = this.#read(tx);
+    wholeNumber('quantity', use.quantity);
+    if (effect.suspended) return { allowed: false, reason: 'suspended' };
+    const key = useKey(use);
+    if (account.uses.has(key)) return { allowed: true };
+    const check = this.#useCheck(account, use.kind, use.quantity, use.paidBy, key);
+    if (!check.allowed) return check;
+    const milli = this.#usePrice(use.kind, use.quantity, use.paidBy);
+    if (milli > 0) account.holds.set(key, { milli, until: now + BILLING_CREDITS.HOLD_MS });
     return { allowed: true };
+  }
+
+  async countUse(tx: OrgTransaction, use: CountableUse): Promise<CountedUse> {
+    const { account, now } = this.#read(tx);
+    wholeNumber('quantity', use.quantity);
+    const key = useKey(use);
+    account.holds.delete(key);
+    const earlier = account.uses.get(key);
+    const price = use.free === undefined ? this.#usePrice(use.kind, use.quantity, use.paidBy) : 0;
+    const before = { chargedMilli: earlier?.chargedMilli ?? 0, absorbedMilli: earlier?.absorbedMilli ?? 0 };
+    const change = price - before.chargedMilli - before.absorbedMilli;
+    const current = earlier === undefined || earlier.cycleIndex === account.cycleIndex;
+    const after = { ...before };
+    if (change > 0) {
+      const taken = this.#take(account, change);
+      after.chargedMilli += taken.chargedMilli;
+      after.absorbedMilli += taken.absorbedMilli;
+    } else if (change < 0) {
+      const absorbed = Math.min(before.absorbedMilli, -change);
+      const back = -change - absorbed;
+      after.absorbedMilli -= absorbed;
+      after.chargedMilli -= back;
+      const lot = account.lots.find((item) => item.month) ?? account.lots[0];
+      if (lot !== undefined && current) lot.milli += back;
+      if (current) {
+        account.counts.usedMilli -= back;
+        account.counts.absorbedMilli -= absorbed;
+      }
+    }
+    if (current) {
+      const counter = counterOf(use.kind, use.paidBy);
+      if (counter !== null) account.counts[counter] += use.quantity - (earlier?.quantity ?? 0);
+    }
+    account.uses.set(key, {
+      ...use,
+      ...after,
+      cycleIndex: earlier?.cycleIndex ?? account.cycleIndex,
+      at: earlier?.at ?? now,
+    });
+    return after;
+  }
+
+  async releaseUse(tx: OrgTransaction, use: Pick<MeteredUse, 'kind' | 'source'>): Promise<void> {
+    this.#read(tx).account.holds.delete(useKey(use));
   }
 
   async rollCycle(tx: OrgTransaction): Promise<BillingCycleCounters> {
     const now = this.#now().getTime();
-    roll(this.#account(tx.orgId, now), now);
+    this.#roll(this.#account(tx.orgId, now), now);
     return this.counters(tx);
-  }
-
-  async countTextSegments(tx: OrgTransaction, input: CountableTextSegments): Promise<void> {
-    const { account } = this.#read(tx);
-    wholeNumber('segments', input.segments);
-    const move = (paidBy: PaidBy, segments: number): void => {
-      const counter = paidBy === 'org' ? 'ownKeyTextSegments' : 'textSegments';
-      account.used[counter] = Math.max(0, account.used[counter] + segments);
-    };
-    const earlier = account.texts.get(input.carrierMessageId);
-    if (earlier !== undefined) move(earlier.paidBy, -earlier.segments);
-    move(input.paidBy, input.segments);
-    account.texts.set(input.carrierMessageId, { segments: input.segments, paidBy: input.paidBy });
   }
 
   async managedTerms(tx: OrgTransaction): Promise<ManagedTerms | null> {
     const { account } = this.#read(tx);
-    return termsOf(account);
+    return account.state === 'managed' ? structuredClone(account.managed) : null;
   }
 
   async changeManagedTerms(tx: OrgTransaction, changes: ManagedTermsChanges): Promise<ManagedTerms> {
     const { account } = this.#read(tx);
-    const plan = account.state === 'managed' ? account.plan : null;
-    if (plan === null) {
+    if (account.state !== 'managed' || account.managed === null) {
       throw new DomainError('conflict', "This organization isn't on a managed plan.");
     }
-    const next: BillingLimitsPlanSeed = structuredClone(plan);
+    const next: ManagedTerms = { ...structuredClone(account.managed), ...structuredClone(changes) };
     try {
-      if (changes.allowances !== undefined) {
-        const { voiceMinutes, textSegments, transfers, phoneNumbers } = changes.allowances;
-        for (const [name, value] of Object.entries({ voiceMinutes, textSegments, transfers, phoneNumbers })) {
-          wholeNumber(`allowances.${name}`, value);
-        }
-        Object.assign(next, { voiceMinutes, textSegments, transfers, phoneNumbers });
-      }
-      if (changes.callLimitSeconds !== undefined) {
-        if (changes.callLimitSeconds === null) delete next.callLimitSeconds;
-        else {
-          positiveWholeNumber('callLimitSeconds', changes.callLimitSeconds);
-          next.callLimitSeconds = changes.callLimitSeconds;
-        }
-      }
+      checkTerms(next);
     } catch (error) {
       throw new DomainError('invalid_input', error instanceof Error ? error.message : String(error));
     }
-    if (changes.outboundAllowed === false) next.outbound = 'off';
-    if (changes.outboundAllowed === true && next.outbound === 'off') next.outbound = 'all';
-    account.plan = next;
-    return termsOf(account) as ManagedTerms;
+    account.managed = next;
+    this.#setMonth(account, this.#managedMilli(next));
+    return structuredClone(next);
   }
 
   /**
-   * Test control: the organization's account, cycle and counters, replacing what it had, with no call
-   * in progress. Throws a TypeError for an unknown state, a missing plan, a cycle that doesn't end
-   * after it starts, a negative or fractional count, or a cap in another currency than the prices.
+   * Test control: the organization's account, month and credits, replacing what it had, with no call in
+   * progress. Throws a TypeError for an unknown state or tier, a month that doesn't end after it
+   * starts, or a negative or fractional amount.
    */
   seedAccount(orgId: OrgId, seed: FakeBillingLimitsSeed): void {
     const now = this.#now().getTime();
     const cycleStart = time('cycleStart', seed.cycleStart ?? new Date(now));
     const cycleEnd = time('cycleEnd', seed.cycleEnd ?? new Date(addMonths(cycleStart, 1)));
     if (cycleEnd <= cycleStart) throw new TypeError('cycleEnd must come after cycleStart');
-    const used: Used = {
-      allowanceSeconds: 0,
-      overageSeconds: 0,
-      ownKeySeconds: 0,
-      outboundSeconds: 0,
-      textSegments: 0,
-      ownKeyTextSegments: 0,
-      transfers: 0,
-      ...seed.used,
-    };
-    for (const [name, value] of Object.entries(used)) wholeNumber(`used.${name}`, value);
     const account: Account = {
       state: 'free',
-      plan: null,
-      cap: null,
+      plan: 'pro',
+      managed: null,
       pastDueSince: null,
       paidUntil: null,
-      overageAllowed: false,
+      trialEndsAt: null,
       suspended: false,
       anchorEnd: cycleEnd,
       cycleIndex: 0,
       cycleStart,
       cycleEnd,
-      used,
+      credited: true,
+      includedMilli: 0,
+      outboundMilli: seed.outboundMilli ?? 0,
+      counts: noCounts(),
+      lots: [],
+      holds: new Map(),
       live: new Map(),
       reserved: new Set(),
       counted: new Map(),
-      texts: new Map(),
+      uses: new Map(),
     };
-    applyChanges(account, seed, now);
+    account.counts.usedMilli = seed.usedMilli ?? 0;
+    wholeNumber('usedMilli', account.counts.usedMilli);
+    wholeNumber('outboundMilli', account.outboundMilli);
+    this.#change(account, seed, now);
+    const included =
+      account.state === 'trial'
+        ? this.#catalog.trial.credits * MILLI_PER_CREDIT
+        : this.#monthMilli(account, effectOf(account, now, this.#catalog));
+    account.includedMilli = included;
+    const remaining = seed.remainingMilli ?? Math.max(0, included - account.counts.usedMilli);
+    wholeNumber('remainingMilli', remaining);
+    account.lots = [this.#monthLot(account, remaining)];
     this.#accounts.set(orgId, account);
   }
 
   /**
-   * Test control: changes the account as a provider webhook or the operator would (a payment failing,
-   * a cancellation, a new cap, a suspension), keeping its cycle, counters and calls in progress. A
-   * change to `canceled` keeps the paid plan until `paidUntil`, or without one until the current cycle
-   * ends, as on a monthly plan; to `past_due` without
-   * `pastDueSince`, from now. Throws a TypeError as seedAccount does.
+   * Test control: changes the account as a payment, the operator or the kit would, keeping its month,
+   * counters and calls in progress. Throws a TypeError as seedAccount does.
    */
   updateAccount(orgId: OrgId, changes: FakeBillingLimitsAccountChanges): void {
+    const now = this.#now().getTime();
+    const account = this.#account(orgId, now);
+    this.#change(account, changes, now);
+    if (changes.remainingMilli !== undefined) {
+      wholeNumber('remainingMilli', changes.remainingMilli);
+      account.lots = [this.#monthLot(account, changes.remainingMilli)];
+    }
+  }
+
+  /** Test control: gives the organization more credits, as a pack or a gift does. */
+  addCredits(orgId: OrgId, milli: number, endsAt: Date | null = null): void {
+    wholeNumber('milli', milli);
     const account = this.#account(orgId, this.#now().getTime());
-    applyChanges(account, changes, this.#now().getTime());
+    account.lots.push({ milli, endsAt: endsAt?.getTime() ?? null, month: false });
   }
 
   /**
-   * Test control: keeps the organization's cycle in place past its end, as it stays until
-   * W1-LIM's job runs rollCycle (QUESTIONS.md Q159, Q236); with `held` false, the fake opens the
-   * cycle the clock falls in at its next read, as the job running late does. While held, every
-   * method but rollCycle reads and counts into the ended cycle, as W1-LIM's service does, and a reservation refused
-   * for the minutes answers now plus REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE
-   * (OutboundReservation.nextAttemptAt). Kept across seedAccount and updateAccount.
+   * Test control: keeps the organization's month in place past its end, as it stays until the module's
+   * job runs rollCycle; with `held` false, the fake opens the next one at its next read. Kept across
+   * seedAccount and updateAccount.
    */
   holdCycle(orgId: OrgId, held = true): void {
     if (held) this.#held.add(orgId);
@@ -495,21 +469,25 @@ export class FakeBillingLimits implements BillingLimits {
   /** Test control: the organization's calls in progress, with what each holds (copies). */
   callsInProgress(orgId: OrgId): FakeBillingLimitsCall[] {
     const account = this.#account(orgId, this.#now().getTime());
-    return [...account.live.values()].map((call) => ({ ...call }));
+    return [...account.live.values()].map((call) => ({
+      ...call,
+      heldMilli: account.holds.get(callKey(call.callId))?.milli ?? 0,
+    }));
   }
 
-  /** The organization's account at the clock's time, with its effect and balance, and that time. */
-  #read(tx: OrgTransaction): { account: Account; effect: BillingAccountEffect; balance: Balance; now: number } {
+  /** Test control: what holds credits now: `call:<id>`, or `<kind>:<module>:<id>` of a text or reply. */
+  heldKeys(orgId: OrgId): string[] {
+    const now = this.#now().getTime();
+    const account = this.#account(orgId, now);
+    return [...account.holds].filter(([, hold]) => hold.until > now && hold.milli > 0).map(([key]) => key);
+  }
+
+  #read(tx: OrgTransaction): { account: Account; effect: BillingAccountEffect; now: number } {
     const now = this.#now().getTime();
     const account = this.#account(tx.orgId, now);
-    const effect = effectOf(account, now, this.#free.callLimitSeconds ?? PLAN_CALL_LIMIT_SECONDS);
-    return { account, effect, balance: this.#balance(account, effect), now };
+    return { account, effect: effectOf(account, now, this.#catalog), now };
   }
 
-  /**
-   * The account, made `free` if never seeded, in the cycle the time falls in (BL-6; standing in for
-   * W1-LIM's job, which runs rollCycle), or in its held cycle (holdCycle).
-   */
   #account(orgId: OrgId, now: number): Account {
     let account = this.#accounts.get(orgId);
     if (account === undefined) {
@@ -517,213 +495,277 @@ export class FakeBillingLimits implements BillingLimits {
       account = this.#accounts.get(orgId);
       if (account === undefined) throw new Error('unreachable: the account was just seeded');
     }
-    if (!this.#held.has(orgId)) roll(account, now);
+    if (!this.#held.has(orgId)) this.#roll(account, now);
+    this.#bringCredits(account, now);
     return account;
   }
 
-  /** The allowances that apply now: the Free plan's on Free limits, else the plan's or the operator's. */
-  #allowances(account: Account, effect: BillingAccountEffect): FreeAllowances {
-    return effect.limits === 'free' || account.plan === null ? this.#free : account.plan;
+  /** Opens the month the instant falls in, with its counters at zero. */
+  #roll(account: Account, now: number): void {
+    if (now < account.cycleEnd) return;
+    while (now >= account.cycleEnd) {
+      account.cycleIndex += 1;
+      account.cycleStart = account.cycleEnd;
+      account.cycleEnd = addMonths(account.anchorEnd, account.cycleIndex);
+    }
+    account.credited = false;
+    account.includedMilli = 0;
+    account.outboundMilli = 0;
+    account.counts = noCounts();
+    this.#bringCredits(account, now);
   }
 
-  #balance(account: Account, effect: BillingAccountEffect): Balance {
-    const allowances = this.#allowances(account, effect);
-    const includedSeconds = allowances.voiceMinutes * 60;
-    const allowanceLeft = Math.max(0, includedSeconds - account.used.allowanceSeconds);
-    const shareSeconds = Math.floor(includedSeconds * OUTBOUND_CAPS.ORG_SHARE_OF_INCLUDED_MINUTES_RATIO);
-    const prices = effect.limits === 'free' ? null : (account.plan?.overage ?? null);
-    let capRoom = 0;
-    if (effect.overageAllowed) {
-      if (account.cap === null || prices === null || prices.perMinute.amountMinor <= 0) {
-        capRoom = Number.POSITIVE_INFINITY;
-      } else {
-        // BL-8: the cap is on the cycle's overage, so the text segments and transfers past their
-        // allowance spend it first; the minutes it still pays for are whole ones (14.4).
-        const textOverage = Math.max(0, account.used.textSegments - allowances.textSegments);
-        const transferOverage = Math.max(0, account.used.transfers - allowances.transfers);
-        const spent =
-          textOverage * prices.perTextSegment.amountMinor + transferOverage * prices.perTransfer.amountMinor;
-        const minutes = Math.max(0, Math.floor((account.cap.amountMinor - spent) / prices.perMinute.amountMinor));
-        capRoom = Math.max(0, minutes * OVERAGE_UNIT_SECONDS - account.used.overageSeconds);
-      }
+  /** The month's credits, once they are due: at once, or with the payment. */
+  #bringCredits(account: Account, now: number): void {
+    if (account.credited) return;
+    const effect = effectOf(account, now, this.#catalog);
+    if (effect.limits === 'plan' && (account.state === 'trial' || (account.paidUntil ?? 0) <= account.cycleStart)) {
+      return;
     }
-    return { includedSeconds, allowanceLeft, capRoom, shareSeconds };
+    account.credited = true;
+    account.includedMilli = this.#monthMilli(account, effect);
+    account.lots = [...account.lots.filter((lot) => !lot.month), this.#monthLot(account, account.includedMilli)];
+  }
+
+  #monthMilli(account: Account, effect: BillingAccountEffect): number {
+    if (effect.limits === 'managed' && account.managed !== null) return this.#managedMilli(account.managed);
+    const key = effect.limits === 'plan' ? account.plan : FREE_PLAN_KEY;
+    return (planOnSale(this.#catalog, key).credits ?? 0) * MILLI_PER_CREDIT;
+  }
+
+  #managedMilli(terms: ManagedTerms): number {
+    return managedCreditsMilli(terms.allowances, (event) => rateOf(this.#catalog, event));
+  }
+
+  #monthLot(account: Account, milli: number): Lot {
+    const endsAt =
+      account.trialEndsAt !== null && account.trialEndsAt > this.#now().getTime()
+        ? account.trialEndsAt
+        : account.cycleEnd + BILLING_CREDITS.LATE_PAYMENT_MS;
+    return { milli, endsAt, month: true };
+  }
+
+  /** Moves the month's credits to `milli`: more are added, fewer take unused ones away. */
+  #setMonth(account: Account, milli: number): void {
+    const lot = account.lots.find((item) => item.month);
+    if (lot !== undefined) lot.milli = Math.max(0, lot.milli + milli - account.includedMilli);
+    account.includedMilli = milli;
+  }
+
+  #lots(account: Account): Lot[] {
+    const now = this.#now().getTime();
+    return account.lots
+      .filter((lot) => lot.endsAt === null || lot.endsAt > now)
+      .sort((a, b) => (a.endsAt ?? Number.POSITIVE_INFINITY) - (b.endsAt ?? Number.POSITIVE_INFINITY));
+  }
+
+  #remaining(account: Account): number {
+    return this.#lots(account).reduce((sum, lot) => sum + lot.milli, 0);
+  }
+
+  #heldMilli(account: Account, except: string | null): number {
+    const now = this.#now().getTime();
+    let held = 0;
+    for (const [key, hold] of account.holds) if (key !== except && hold.until > now) held += hold.milli;
+    return held;
+  }
+
+  #available(account: Account, except: string | null): number {
+    return Math.max(0, this.#remaining(account) - this.#heldMilli(account, except));
+  }
+
+  #take(account: Account, milli: number): CountedUse {
+    let left = milli;
+    for (const lot of this.#lots(account)) {
+      const taken = Math.min(left, lot.milli);
+      lot.milli -= taken;
+      left -= taken;
+    }
+    account.counts.usedMilli += milli - left;
+    account.counts.absorbedMilli += left;
+    return { chargedMilli: milli - left, absorbedMilli: left };
+  }
+
+  #callRate(direction: CallClockInput['direction'], paidBy: PaidBy): CreditRate {
+    if (paidBy === 'org') return rateOf(this.#catalog, 'voice_own_keys');
+    return rateOf(this.#catalog, direction === 'inbound' ? 'voice_in' : 'voice_out');
+  }
+
+  /** What outbound calls in progress hold of their half: the reservation, or the time used when more. */
+  #outboundHeld(account: Account, except: CallId | null): number {
+    let held = 0;
+    for (const call of account.live.values()) {
+      if (call.callId === except || call.direction !== 'outbound') continue;
+      const rate = this.#callRate('outbound', call.paidBy);
+      held += creditPrice(rate, Math.max(call.reservedSeconds, call.connectedSeconds));
+    }
+    return held;
+  }
+
+  #shareLeft(account: Account, except: CallId | null): number {
+    const all = account.counts.usedMilli + this.#remaining(account);
+    const share = Math.floor(all * OUTBOUND_CAPS.ORG_SHARE_OF_INCLUDED_MINUTES_RATIO);
+    return share - account.outboundMilli - this.#outboundHeld(account, except);
+  }
+
+  #usePrice(kind: MeteredUseKind, quantity: number, paidBy: PaidBy): number {
+    if (paidBy === 'org' || kind === 'email' || kind === 'email_received' || kind === 'instant_answer') return 0;
+    return creditPrice(rateOf(this.#catalog, PRICED[kind]), quantity);
+  }
+
+  #useCheck(
+    account: Account,
+    kind: MeteredUseKind,
+    quantity: number,
+    paidBy: PaidBy,
+    except: string | null,
+  ): AllowanceUseCheck {
+    if (kind === 'email') {
+      const since = this.#now().getTime() - DAY_MS;
+      const sent = [...account.uses.values()].filter(
+        (use) => use.kind === 'email' && use.free === undefined && use.at > since,
+      ).length;
+      if (sent >= BILLING_CREDITS.FREE_EMAILS_PER_DAY) return { allowed: false, reason: 'fair_use' };
+    }
+    const price = this.#usePrice(kind, quantity, paidBy);
+    if (price > 0 && price > this.#available(account, except)) return { allowed: false, reason: 'allowance_used' };
+    return { allowed: true };
+  }
+
+  /** Applies a seed's or an update's account fields, checking the result. */
+  #change(account: Account, changes: FakeBillingLimitsAccountChanges, now: number): void {
+    const state = changes.state ?? account.state;
+    if (!BillingAccountStateSchema.safeParse(state).success) throw new TypeError(`unknown account state: ${state}`);
+    const plan = changes.plan ?? account.plan;
+    if (PAID_STATES.includes(state)) planOnSale(this.#catalog, plan);
+    const managed = changes.managed ?? account.managed ?? NO_TERMS;
+    if (state === 'managed') checkTerms(managed);
+    const at = (name: string, given: Date | null | undefined, kept: number | null, otherwise: number): number =>
+      given instanceof Date ? time(name, given) : (kept ?? otherwise);
+    account.pastDueSince =
+      state === 'past_due' ? at('pastDueSince', changes.pastDueSince, account.pastDueSince, now) : null;
+    account.paidUntil = ['active', 'past_due', 'canceled'].includes(state)
+      ? at('paidUntil', changes.paidUntil, account.paidUntil, account.cycleEnd)
+      : null;
+    account.trialEndsAt =
+      state === 'trial'
+        ? at('trialEndsAt', changes.trialEndsAt, account.trialEndsAt, now + this.#catalog.trial.days * DAY_MS)
+        : null;
+    account.state = state;
+    account.plan = plan;
+    account.managed = state === 'managed' ? structuredClone(managed) : null;
+    account.suspended = changes.suspended ?? account.suspended;
   }
 }
 
-/**
- * Opens the cycle the instant falls in, with its counters at zero, when the account's cycle has ended
- * (BillingLimits.rollCycle; BL-6): whole months from the seeded cycle's end, on the same day of the
- * month or the month's last.
- */
-function roll(account: Account, now: number): void {
-  while (now >= account.cycleEnd) {
-    account.cycleIndex += 1;
-    account.cycleStart = account.cycleEnd;
-    account.cycleEnd = addMonths(account.anchorEnd, account.cycleIndex);
-    account.used = {
-      allowanceSeconds: 0,
-      overageSeconds: 0,
-      ownKeySeconds: 0,
-      outboundSeconds: 0,
-      textSegments: 0,
-      ownKeyTextSegments: 0,
-      transfers: 0,
-    };
-  }
-}
+const NO_TERMS: ManagedTerms = {
+  allowances: { voiceMinutes: 0, textSegments: 0, transfers: 0, phoneNumbers: 0 },
+  callLimitSeconds: null,
+  outboundAllowed: true,
+};
 
-/**
- * The 14.5 table for the account at the instant (BillingAccountEffect), with the call limit of the
- * allowances that apply: the plan's or the operator's, else `freeCallLimit` on Free limits.
- */
-function effectOf(account: Account, now: number, freeCallLimit: number): BillingAccountEffect {
-  const priced = (account.plan?.overage ?? null) !== null;
-  const planOutbound = account.plan?.outbound ?? 'off';
-  let limits: BillingAccountEffect['limits'] = 'free';
-  let overageAllowed = false;
-  let outbound: BillingAccountEffect['outbound'] = 'off';
-  let graceEndsAt: Date | null = null;
-  switch (account.state) {
-    case 'free':
-      break;
-    case 'managed':
-      limits = 'managed';
-      overageAllowed = account.overageAllowed;
-      outbound = planOutbound;
-      break;
-    case 'active':
-      limits = 'plan';
-      overageAllowed = priced;
-      outbound = planOutbound;
-      break;
-    case 'past_due': {
-      const graceEnd = (account.pastDueSince ?? now) + GRACE_MS;
-      graceEndsAt = new Date(graceEnd);
-      outbound = 'paused';
-      if (now < graceEnd) {
-        limits = 'plan';
-        overageAllowed = priced;
-      }
-      break;
-    }
-    case 'canceled':
-      if (now < (account.paidUntil ?? account.cycleEnd)) {
-        limits = 'plan';
-        overageAllowed = priced;
-        outbound = planOutbound;
-      }
-      break;
-  }
-  const planCallLimit = account.plan?.callLimitSeconds ?? PLAN_CALL_LIMIT_SECONDS;
+/** BillingAccountEffect's table for the account at the instant. */
+function effectOf(account: Account, now: number, catalog: BillingCatalog): BillingAccountEffect {
+  const graceEndsAt = account.pastDueSince === null ? null : account.pastDueSince + GRACE_MS;
+  const onPlan =
+    account.state === 'active' ||
+    (account.state === 'trial' && now < (account.trialEndsAt ?? 0)) ||
+    (account.state === 'past_due' && now < (graceEndsAt ?? 0)) ||
+    (account.state === 'canceled' && now < (account.paidUntil ?? 0));
+  const limits = account.state === 'managed' ? 'managed' : onPlan ? 'plan' : 'free';
+  const terms = planOnSale(catalog, onPlan ? account.plan : FREE_PLAN_KEY);
+  const callLimit = account.managed?.callLimitSeconds ?? terms.call_limit_seconds;
   return {
     state: account.state,
     suspended: account.suspended,
     limits,
-    callLimitSeconds: limits === 'free' ? freeCallLimit : planCallLimit,
-    overageAllowed,
-    outbound,
-    graceEndsAt,
-    paidUntil: account.state === 'canceled' ? new Date(account.paidUntil ?? account.cycleEnd) : null,
+    callLimitSeconds: callLimit,
+    outbound:
+      account.state === 'past_due'
+        ? 'paused'
+        : limits === 'managed'
+          ? account.managed?.outboundAllowed === true
+            ? 'all'
+            : 'off'
+          : outboundOf(terms),
+    graceEndsAt: graceEndsAt === null ? null : new Date(graceEndsAt),
+    trialEndsAt: account.trialEndsAt === null ? null : new Date(account.trialEndsAt),
+    paidUntil: account.state === 'canceled' ? new Date(account.paidUntil ?? 0) : null,
     cycleStart: new Date(account.cycleStart),
     cycleEnd: new Date(account.cycleEnd),
   };
 }
 
-/** Applies a seed's or an update's account fields, checking the result. */
-/** A managed account's terms (BillingLimits.managedTerms), or null for any other account. */
-function termsOf(account: Account): ManagedTerms | null {
-  const plan = account.plan;
-  if (account.state !== 'managed' || plan === null) return null;
+/** What a tier's features say of outbound (BillingOutboundAccess). */
+function outboundOf(terms: CatalogPlanVersion): BillingAccountEffect['outbound'] {
+  if (terms.features.includes('campaigns')) return 'all';
+  return terms.features.includes('outbound') ? 'callbacks_and_reminders' : 'off';
+}
+
+function noCounts(): Counts {
   return {
-    allowances: {
-      voiceMinutes: plan.voiceMinutes,
-      textSegments: plan.textSegments,
-      transfers: plan.transfers,
-      phoneNumbers: plan.phoneNumbers ?? 0,
-    },
-    callLimitSeconds: plan.callLimitSeconds ?? null,
-    outboundAllowed: plan.outbound !== 'off',
+    usedMilli: 0,
+    absorbedMilli: 0,
+    callSeconds: 0,
+    ownKeySeconds: 0,
+    textSegments: 0,
+    ownKeyTextSegments: 0,
+    textSegmentsReceived: 0,
+    transfers: 0,
+    aiChatReplies: 0,
+    aiEmailReplies: 0,
+    aiTextReplies: 0,
+    emails: 0,
+    emailsReceived: 0,
+    instantAnswers: 0,
   };
 }
 
-function applyChanges(account: Account, changes: FakeBillingLimitsAccountChanges, now: number): void {
-  const state = changes.state ?? account.state;
-  if (!BillingAccountStateSchema.safeParse(state).success) throw new TypeError(`unknown account state: ${state}`);
-  const plan = changes.plan === undefined ? account.plan : changes.plan;
-  if (plan === null && state !== 'free') throw new TypeError(`a ${state} account needs its plan`);
-  if (plan !== null) checkPlan(plan);
-  const cap = changes.cap === undefined ? account.cap : changes.cap;
-  if (cap !== null) {
-    wholeNumber('cap.amountMinor', cap.amountMinor);
-    const currencies = plan?.overage
-      ? [plan.overage.perMinute, plan.overage.perTextSegment, plan.overage.perTransfer].map((m) => m.currency)
-      : [];
-    if (currencies.some((currency) => currency !== cap.currency)) {
-      throw new TypeError("the cap must be in the overage prices' currency");
-    }
-  }
-  let pastDueSince =
-    changes.pastDueSince === undefined ? account.pastDueSince : (changes.pastDueSince?.getTime() ?? null);
-  if (pastDueSince !== null && Number.isNaN(pastDueSince)) throw new TypeError('pastDueSince must be a valid date');
-  if (state === 'past_due' && pastDueSince === null) pastDueSince = now;
-  if (state !== 'past_due') pastDueSince = null;
-  // 14.5: a canceled plan keeps going until the period paid for ends: the date given, else the one
-  // it already had, else the end of the cycle it was canceled in, as on a monthly plan (Q235).
-  const givenPaidUntil =
-    changes.paidUntil === undefined || changes.paidUntil === null ? null : changes.paidUntil.getTime();
-  if (givenPaidUntil !== null && Number.isNaN(givenPaidUntil)) throw new TypeError('paidUntil must be a valid date');
-  const paidUntil =
-    state !== 'canceled'
-      ? null
-      : (givenPaidUntil ?? (account.state === 'canceled' ? account.paidUntil : account.cycleEnd));
-  account.state = state;
-  account.plan = plan === null ? null : structuredClone(plan);
-  account.cap = cap === null ? null : { ...cap };
-  account.pastDueSince = pastDueSince;
-  account.paidUntil = paidUntil;
-  account.overageAllowed = changes.overageAllowed ?? account.overageAllowed;
-  account.suspended = changes.suspended ?? account.suspended;
-}
-
-function checkPlan(plan: BillingLimitsPlanSeed): void {
-  if (plan.callLimitSeconds !== undefined) positiveWholeNumber('plan.callLimitSeconds', plan.callLimitSeconds);
-  wholeNumber('plan.voiceMinutes', plan.voiceMinutes);
-  wholeNumber('plan.textSegments', plan.textSegments);
-  wholeNumber('plan.transfers', plan.transfers);
-  if (plan.phoneNumbers !== undefined) wholeNumber('plan.phoneNumbers', plan.phoneNumbers);
-  if (!['off', 'callbacks_and_reminders', 'all'].includes(plan.outbound)) {
-    throw new TypeError(`unknown plan outbound: ${plan.outbound}`);
-  }
-  if (plan.overage !== null) {
-    for (const [name, price] of Object.entries(plan.overage)) wholeNumber(`plan.overage.${name}`, price.amountMinor);
+function counterOf(kind: MeteredUseKind, paidBy: PaidBy): keyof Counts | null {
+  switch (kind) {
+    case 'text_sent':
+      return paidBy === 'org' ? 'ownKeyTextSegments' : 'textSegments';
+    case 'text_received':
+      return 'textSegmentsReceived';
+    case 'ai_chat_reply':
+      return 'aiChatReplies';
+    case 'ai_email_reply':
+      return 'aiEmailReplies';
+    case 'ai_text_reply':
+      return 'aiTextReplies';
+    case 'email':
+      return 'emails';
+    case 'email_received':
+      return 'emailsReceived';
+    case 'instant_answer':
+      return 'instantAnswers';
   }
 }
 
-/** Everything a call in progress holds out of the balance: deployment-paid calls only (BL-7). */
-function balanceHeld(account: Account, except: CallId | null): number {
-  let held = 0;
-  for (const call of account.live.values()) {
-    if (call.callId !== except && call.paidBy === 'deployment') held += holds(call);
+function callKey(callId: CallId): string {
+  return `call:${callId}`;
+}
+
+function useKey(use: Pick<MeteredUse, 'kind' | 'source'>): string {
+  return `${use.kind}:${use.source.module}:${use.source.id}`;
+}
+
+/** The whole seconds an amount stands for at `rate`, rounded up. */
+function secondsOf(rate: CreditRate, milli: number): number {
+  return rate.milli === 0 ? 0 : Math.ceil((milli * rate.per) / rate.milli);
+}
+
+function checkTerms(terms: ManagedTerms): void {
+  const { aiCredits, ...counts } = terms.allowances;
+  for (const [name, value] of Object.entries(counts)) wholeNumber(`allowances.${name}`, value);
+  if (aiCredits != null) wholeNumber('allowances.aiCredits', aiCredits);
+  if (terms.callLimitSeconds !== null && terms.callLimitSeconds < 1) {
+    throw new TypeError('callLimitSeconds must be a whole number, 1 or more');
   }
-  return held;
+  if (terms.callLimitSeconds !== null) wholeNumber('callLimitSeconds', terms.callLimitSeconds);
 }
 
-/** Everything outbound calls in progress hold out of outbound's share, whoever pays (14.4). */
-function outboundHeld(account: Account, except: CallId | null): number {
-  let held = 0;
-  for (const call of account.live.values()) {
-    if (call.callId !== except && call.direction === 'outbound') held += holds(call);
-  }
-  return held;
-}
-
-/** A call's reservation, or what it used when more (BillingCycleCounters.heldOutboundSeconds). */
-function holds(call: FakeBillingLimitsCall): number {
-  return Math.max(call.reservedSeconds, call.connectedSeconds);
-}
-
-/** The instant whole months later, on the same day of the month or the month's last (BL-6). */
+/** The instant whole months later, on the same day of the month or the month's last. */
 function addMonths(instant: number, months: number): number {
   const date = new Date(instant);
   const year = date.getUTCFullYear();
@@ -748,8 +790,4 @@ function time(name: string, date: Date): number {
 
 function wholeNumber(name: string, value: number): void {
   if (!Number.isInteger(value) || value < 0) throw new TypeError(`${name} must be a whole number, 0 or more`);
-}
-
-function positiveWholeNumber(name: string, value: number): void {
-  if (!Number.isInteger(value) || value < 1) throw new TypeError(`${name} must be a whole number, 1 or more`);
 }

@@ -6,7 +6,12 @@
 //
 // The mail goes from the mailbox's own address when the deployment sends from its domain (verified);
 // otherwise from the deployment's sender, the one staff notices use, with Reply-To the mailbox, so the
-// answer still reaches the organization. An answer in a thread names the thread's latest mail from the
+// answer still reaches the organization.
+//
+// Every mail is recorded with the billing module (docs/design/billing-design.md): an answer the AI wrote
+// in a thread costs AI credits, held before the send and charged once the provider took it; a mail from
+// staff is free, up to a number a day (BILLING_CREDITS.FREE_EMAILS_PER_DAY). A mail that may not go
+// fails with the refusal as its error. An answer in a thread names the thread's latest mail from the
 // contact (else its latest mail) in In-Reply-To and References, so it threads in the contact's client.
 
 import { domain, jobServices, type Services } from '@devresponse/voice-api-kit';
@@ -20,6 +25,7 @@ import {
   isVendorError,
   type Mail,
   type MailReceipt,
+  type MeteredUse,
   type OrgId,
   type OrgTransaction,
   type UnrecordedEmail,
@@ -252,6 +258,17 @@ async function finish(
   await emitMessages(tx, trx, EMAIL_EVENTS.messageUpdated, [id]);
 }
 
+/** The mail as the billing module knows it: an answer the AI wrote, or any other mail, which is free. */
+function mailUse(row: { id: string; sent_by_kind: string | null; in_reply_to: string | null }): MeteredUse {
+  const byAi = row.sent_by_kind === 'agent' && row.in_reply_to !== null;
+  return {
+    kind: byAi ? 'ai_email_reply' : 'email',
+    source: { module: 'email', id: row.id },
+    quantity: 1,
+    paidBy: 'deployment',
+  };
+}
+
 /** From the mailbox when the deployment sends from its domain, else from the deployment, answered to the mailbox. */
 function senderOf(mailbox: {
   address: string;
@@ -288,21 +305,33 @@ export async function sendUnrecorded(
   if (found.suppressed !== undefined) return { status: 'failed', reason: 'suppressed' };
   const mailbox = found.mailbox;
   if (mailbox === null) return { status: 'failed', reason: 'no_sender' };
+  let vendor = '';
   try {
-    await domain(s, 'failover').withFailover('email', (mailer) =>
-      mailer.send({
+    await domain(s, 'failover').withFailover('email', (mailer) => {
+      vendor = mailer.id;
+      return mailer.send({
         to: [to],
         ...senderOf(mailbox),
         subject: checked.subject,
         text: checked.text,
         tag: input.tag,
         idempotencyKey: input.idempotencyKey,
-      }),
-    );
+      });
+    });
   } catch (error) {
     if (!isPermanent(error)) throw error;
     return { status: 'failed', reason: 'refused' };
   }
+  await withOrg(s.db, orgId, (tx) =>
+    domain(s, 'limits').countUse(tx, {
+      kind: 'email',
+      source: { module: 'email', id: input.idempotencyKey },
+      quantity: 1,
+      paidBy: 'deployment',
+      vendor,
+      free: 'verification_code',
+    }),
+  );
   return { status: 'sent' };
 }
 
@@ -311,7 +340,8 @@ export type SendOutcome = 'sent' | 'failed' | 'suppressed' | 'gone' | 'done';
 /**
  * The job's run: sends one queued mail. Throws a vendor's failure to be retried, but marks the mail
  * failed on the last attempt, or at once for a mail the vendor refuses (`invalid_request`). A mail to a
- * suppressed address, or from a mailbox that no longer sends, is marked failed without a send.
+ * suppressed address, from a mailbox that no longer sends, or that the credits or the day's number don't
+ * allow, is marked failed without a send.
  */
 export async function sendMail(
   s: Services,
@@ -319,8 +349,8 @@ export async function sendMail(
   options: { lastAttempt: boolean },
 ): Promise<SendOutcome> {
   const orgId = data.orgId as OrgId;
-  const prepared = await withOrg(s.db, orgId, (tx) =>
-    scoped(tx, async (trx) => {
+  const prepared = await withOrg(s.db, orgId, async (tx) => {
+    const ready = await scoped(tx, async (trx) => {
       const row = await trx
         .selectFrom('email.messages as m')
         .innerJoin('email.mailboxes as b', (join) =>
@@ -337,6 +367,7 @@ export async function sendMail(
           'm.message_id_header',
           'm.in_reply_to',
           'm.references_headers',
+          'm.sent_by_kind',
           'b.address',
           'b.display_name',
           'b.verified_at',
@@ -363,14 +394,21 @@ export async function sendMail(
         return 'failed' as const;
       }
       return row;
-    }),
-  );
+    });
+    if (typeof ready === 'string') return ready;
+    const check = await domain(s, 'limits').holdUse(tx, mailUse(ready));
+    if (check.allowed) return ready;
+    await scoped(tx, (trx) => finish(tx, trx, ready.id, { status: 'failed', error: check.reason, at: s.now() }));
+    return 'failed' as const;
+  });
   if (typeof prepared === 'string') return prepared;
+  const use = mailUse(prepared);
   const text = prepared.text_key === null ? null : await getText(s.adapters, prepared.text_key);
   if (text === null) {
-    await withOrg(s.db, orgId, (tx) =>
-      scoped(tx, (trx) => finish(tx, trx, prepared.id, { status: 'failed', error: 'body_missing', at: s.now() })),
-    );
+    await withOrg(s.db, orgId, async (tx) => {
+      await scoped(tx, (trx) => finish(tx, trx, prepared.id, { status: 'failed', error: 'body_missing', at: s.now() }));
+      await domain(s, 'limits').releaseUse(tx, use);
+    });
     return 'failed';
   }
   const mail: Mail = {
@@ -395,20 +433,21 @@ export async function sendMail(
   } catch (error) {
     const kind = isVendorError(error) ? error.kind : null;
     if (!isPermanent(error) && !options.lastAttempt) throw error;
-    await withOrg(s.db, orgId, (tx) =>
-      scoped(tx, (trx) =>
+    await withOrg(s.db, orgId, async (tx) => {
+      await scoped(tx, (trx) =>
         finish(tx, trx, prepared.id, {
           status: 'failed',
           error: kind ?? 'unavailable',
           ...(adapter === '' ? {} : { provider: adapter }),
           at: s.now(),
         }),
-      ),
-    );
+      );
+      await domain(s, 'limits').releaseUse(tx, use);
+    });
     return 'failed';
   }
-  await withOrg(s.db, orgId, (tx) =>
-    scoped(tx, (trx) =>
+  await withOrg(s.db, orgId, async (tx) => {
+    await scoped(tx, (trx) =>
       finish(tx, trx, prepared.id, {
         status: 'sent',
         error: null,
@@ -416,7 +455,8 @@ export async function sendMail(
         providerMessageId: receipt?.providerMessageId ?? null,
         at: s.now(),
       }),
-    ),
-  );
+    );
+    await domain(s, 'limits').countUse(tx, { ...use, vendor: adapter });
+  });
   return 'sent';
 }

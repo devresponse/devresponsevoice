@@ -2,40 +2,36 @@
 // organizations whose cycle has ended and runs BillingLimits.rollCycle for each, so an organization
 // isn't refused forever after its first month.
 
-import type { CallId, CallTaskId, OrgId } from '@devresponse/voice-contracts';
-import type { BillingLimitsAccountSeed } from '@devresponse/voice-contracts/suites';
+import type { OrgId } from '@devresponse/voice-contracts';
 import { inModuleSend, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { endedCycles, jobs, rollCycleJob, rollCyclesJob } from '../src/jobs.ts';
-import { scoped } from '../src/tables.ts';
-import { clearLimits, type Harness, harness, seedAccount, servicesFor, silentLogger } from './helpers.ts';
+import {
+  accountSeed,
+  clearLimits,
+  type Harness,
+  harness,
+  managedFor,
+  seedAccount,
+  servicesFor,
+  silentLogger,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const ENDED = 'org_roll_ended';
 const CURRENT = 'org_roll_current';
 
-function seed(cycleStart: string, cycleEnd: string): BillingLimitsAccountSeed {
-  return {
+/** A managed organization with 100 credits a month, all used, in this month. */
+const seed = (cycleStart: string, cycleEnd: string) =>
+  accountSeed({
     state: 'managed',
-    plan: { voiceMinutes: 10, textSegments: 5, transfers: 2, outbound: 'all', overage: null },
+    managed: managedFor(100),
+    paidUntil: null,
     cycleStart: new Date(cycleStart),
     cycleEnd: new Date(cycleEnd),
-    cap: null,
-    pastDueSince: null,
-    paidUntil: null,
-    overageAllowed: false,
-    suspended: false,
-    used: {
-      allowanceSeconds: 600,
-      overageSeconds: 0,
-      ownKeySeconds: 0,
-      outboundSeconds: 0,
-      textSegments: 0,
-      ownKeyTextSegments: 0,
-      transfers: 0,
-    },
-  };
-}
+    remainingMilli: 0,
+    usedMilli: 100_000,
+  });
 
 let h: Harness;
 
@@ -84,7 +80,7 @@ describe('limits.roll_cycles and limits.roll_cycle (contracts Q236)', () => {
     expect(sent).toEqual([{ name: 'limits.roll_cycle', data: { orgId: ENDED }, key: ENDED }]);
   });
 
-  it('opens the next cycle with its counters at zero, and the allowance is back', async () => {
+  it('opens the next month with its counters at zero, and its credits are there', async () => {
     const before = await database.driver.inTransaction(ENDED, (tx) =>
       h.limits.checkInbound(tx, { paidBy: 'deployment' }),
     );
@@ -94,7 +90,8 @@ describe('limits.roll_cycles and limits.roll_cycle (contracts Q236)', () => {
     expect(counters).toMatchObject({
       cycleStart: new Date('2026-12-15T17:00:00Z'),
       cycleEnd: new Date('2027-01-15T17:00:00Z'),
-      allowanceSeconds: 0,
+      usedMilli: 0,
+      remainingMilli: 100_000,
     });
     expect(
       await database.driver.inTransaction(ENDED, (tx) => h.limits.checkInbound(tx, { paidBy: 'deployment' })),
@@ -108,82 +105,5 @@ describe('limits.roll_cycles and limits.roll_cycle (contracts Q236)', () => {
     expect((await database.driver.inTransaction(ENDED, (tx) => h.limits.counters(tx))).cycleStart).toEqual(
       new Date('2026-12-15T17:00:00Z'),
     );
-  });
-});
-
-describe('counters across a roll-over (review item 33)', () => {
-  /** The ended cycle's and the current cycle's period rows of ENDED, by cycle start. */
-  async function periods(org: OrgId = ENDED): Promise<Record<string, { reserved: number; sms: number }>> {
-    const rows = await database.driver.inTransaction(org, (tx) =>
-      scoped(tx, (db) =>
-        db.selectFrom('billing.periods').select(['cycle_start', 'reserved_seconds', 'sms_segments']).execute(),
-      ),
-    );
-    return Object.fromEntries(
-      rows.map((row) => [
-        row.cycle_start.toISOString(),
-        { reserved: Number(row.reserved_seconds), sms: Number(row.sms_segments) },
-      ]),
-    );
-  }
-
-  const OLD = '2026-11-15T17:00:00.000Z';
-  const NEW = '2026-12-15T17:00:00.000Z';
-
-  /** An organization with the allowance for two reservations, in the cycle that ends at NEW. */
-  const ROOMY = 'org_roll_roomy';
-
-  async function reserve(callId: string): Promise<void> {
-    const reserved = await database.driver.inTransaction(ROOMY, (tx) =>
-      h.limits.reserveOutbound(tx, {
-        callId: callId as CallId,
-        taskId: `task_${callId}` as CallTaskId,
-        purpose: 'reminder',
-        paidBy: 'org',
-      }),
-    );
-    expect(reserved.reserved).toBe(true);
-  }
-
-  it('a call reserved before the roll-over takes its reservation off the cycle that counted it', async () => {
-    const roomy = seed(OLD, NEW);
-    await seedAccount(database, ROOMY, {
-      ...roomy,
-      plan: roomy.plan === null ? null : { ...roomy.plan, voiceMinutes: 100 },
-      used: { ...roomy.used, allowanceSeconds: 0 },
-    });
-    h.clock.set('2026-12-15T16:50:00Z');
-    await reserve('call_roll_before');
-    h.clock.set('2026-12-15T17:03:00Z');
-    await database.driver.inTransaction(ROOMY, (tx) => h.limits.rollCycle(tx));
-    await reserve('call_roll_after');
-    expect(await periods(ROOMY)).toEqual({ [OLD]: { reserved: 300, sms: 0 }, [NEW]: { reserved: 300, sms: 0 } });
-    await database.driver.inTransaction(ROOMY, (tx) =>
-      h.limits.countCall(tx, {
-        callId: 'call_roll_before' as CallId,
-        direction: 'outbound',
-        paidBy: 'org',
-        answered: true,
-        rejected: false,
-        billedSeconds: 60,
-        transfersConnected: 0,
-      }),
-    );
-    expect(await periods(ROOMY)).toEqual({ [OLD]: { reserved: 0, sms: 0 }, [NEW]: { reserved: 300, sms: 0 } });
-  });
-
-  it('a later count of a text counted before the roll-over moves that cycle’s counter, not the new one’s', async () => {
-    h.clock.set('2026-12-15T16:59:00Z');
-    const count = (segments: number) =>
-      database.driver.inTransaction(ENDED, (tx) =>
-        h.limits.countTextSegments(tx, { carrierMessageId: 'SM_roll', segments, paidBy: 'deployment' }),
-      );
-    await count(2);
-    h.clock.set('2026-12-15T17:03:00Z');
-    await database.driver.inTransaction(ENDED, (tx) => h.limits.rollCycle(tx));
-    await count(3);
-    expect(await periods()).toEqual({ [OLD]: { reserved: 0, sms: 3 }, [NEW]: { reserved: 0, sms: 0 } });
-    await count(1);
-    expect(await periods()).toEqual({ [OLD]: { reserved: 0, sms: 1 }, [NEW]: { reserved: 0, sms: 0 } });
   });
 });

@@ -29,6 +29,9 @@ export const ManagedAllowancesSchema = z
     text_segments: z.number().int().nonnegative(),
     transfers: z.number().int().nonnegative(),
     phone_numbers: z.number().int().nonnegative(),
+    ai_credits: z.number().int().nonnegative().max(100_000_000).optional().meta({
+      description: "Each month's AI credits. Left out, the minutes, texts and transfers above say how many.",
+    }),
   })
   .meta({ id: 'ManagedAllowances' });
 

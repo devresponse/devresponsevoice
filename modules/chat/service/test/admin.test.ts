@@ -106,6 +106,18 @@ describe('/v1/chat/conversations', () => {
 });
 
 describe('the allowance', () => {
+  it('counts what the credits left still pay for as the month of the organization', async () => {
+    h.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 10_900 });
+    const limit = async () => (await h.as(ORG_A, 'GET', '/v1/chat/usage')).body.monthly_limit;
+    expect(await limit()).toBe(10);
+    await h.say(await h.start((await h.widget()).key), 'Do you sell gift cards?');
+    expect(await limit()).toBe(10);
+    await h.as(OPERATOR, 'PUT', `/v1/ops/chat/orgs/${ORG_A}`, { monthly_ai_replies: 50 });
+    expect(await limit()).toBe(10);
+    h.limits.addCredits(ORG_A, 100_000);
+    expect(await limit()).toBe(50);
+  });
+
   it('shows the organization its month, and the operator every setting', async () => {
     const session = await h.start((await h.widget()).key);
     await h.say(session, 'Do you sell gift cards?');

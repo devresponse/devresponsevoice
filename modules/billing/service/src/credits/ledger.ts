@@ -276,6 +276,35 @@ export async function returnCredits(
   return input.milli - left;
 }
 
+/**
+ * Takes unused credits back from the lots whose source starts with `source`, the newest first: a month
+ * whose terms now bring fewer. Answers how much went, less than asked when less is unused.
+ */
+export async function withdrawCredits(
+  db: BillingTransaction,
+  input: { orgId: OrgId; source: string; milli: number; now: Date },
+): Promise<number> {
+  amount('milli', input.milli);
+  const lots = await db
+    .selectFrom('billing.credit_lots')
+    .select(['id', 'remaining'])
+    .where('org_id', '=', input.orgId)
+    .where('remaining', '>', '0')
+    .where(sql<boolean>`starts_with(source_key, ${input.source})`)
+    .orderBy('id', 'desc')
+    .execute();
+  const key = newPrefixedId('correct', input.now.getTime());
+  let left = input.milli;
+  for (const lot of lots) {
+    if (left === 0) break;
+    const taken = Math.min(left, Number(lot.remaining));
+    left -= taken;
+    const entry = { orgId: input.orgId, key, usageId: null, rateVersion: null, now: input.now };
+    await changeLot(db, lot.id, -taken, { ...entry, reason: 'correct' });
+  }
+  return input.milli - left;
+}
+
 /** Closes a lot now: what is left of it goes, with the reason. Answers how much went. */
 export async function closeLot(
   db: BillingTransaction,

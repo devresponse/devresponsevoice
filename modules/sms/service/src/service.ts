@@ -42,7 +42,7 @@ export class PostgresSmsService implements SmsService {
     if (number === null) return { ok: false, reason: 'no_sender' };
     const bound = await carrierFor(this.#deps, number);
     if (bound === null) return { ok: false, reason: 'carrier_unavailable' };
-    const check = await this.#deps.limits().checkUse(tx, { kind: 'text_segment', paidBy: bound.paidBy });
+    const check = await this.#deps.limits().checkUse(tx, { kind: 'text_sent', paidBy: bound.paidBy });
     return check.allowed ? { ok: true } : { ok: false, reason: 'allowance' };
   }
 
@@ -58,10 +58,10 @@ export class PostgresSmsService implements SmsService {
     if (!['verification', 'reply', 'notice'].includes(input.kind)) throw new TypeError('send: unknown kind');
     const deps = this.#deps;
     const now = deps.now();
+    const source = input.replyId !== undefined ? { module: 'inbox', id: input.replyId } : (input.source ?? null);
     const stored = await scoped(tx, async (trx) => {
       const number = await numberFor(trx, tx.orgId, { from: input.from, to: input.to });
       if (number === null) return null;
-      const source = input.replyId !== undefined ? { module: 'inbox', id: input.replyId } : (input.source ?? null);
       if (source?.module === 'inbox') {
         // One text per inbox reply: a reply asked for twice answers with the text it made.
         const earlier = await trx
@@ -128,7 +128,13 @@ export class PostgresSmsService implements SmsService {
     }
     if (blocked) return { status: 'failed', messageId: id, reason: 'opted_out' };
     if (input.kind === 'verification') {
-      const sent = await sendNow(tx, deps, { messageId: id, number, to: input.to, body: input.body });
+      const sent = await sendNow(tx, deps, {
+        messageId: id,
+        number,
+        to: input.to,
+        body: input.body,
+        sourceModule: source?.module ?? null,
+      });
       return sent.sent
         ? { status: 'sent', messageId: id, carrierMessageId: sent.carrierMessageId, segments: sent.segments }
         : { status: 'failed', messageId: id, reason: failure(sent.code) };

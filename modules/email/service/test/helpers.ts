@@ -6,6 +6,7 @@ import { createApiApp, domain, type KitTokenVerifier, type Services } from '@dev
 import type { EmailQueued, EmailSendInput, KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
+  FakeBillingLimits,
   FakeBlobStore,
   FakeFailover,
   FakeMailer,
@@ -63,6 +64,8 @@ export interface Harness {
   r2: FakeBlobStore;
   s3: FakeBlobStore;
   jobs: SentJob[];
+  /** The credits: every organization is on Free with 300. */
+  limits: FakeBillingLimits;
   services: Services;
   request(
     method: string,
@@ -112,6 +115,7 @@ export function harness(
       storage: { r2: () => r2, s3: () => s3 },
     },
   });
+  const limits = new FakeBillingLimits({ now: clock.now });
   const services: Services = {
     db: database.db,
     notifications: new FakeNotifications(),
@@ -134,7 +138,7 @@ export function harness(
     },
     now: clock.now,
     logger: silentLogger,
-    domains: { failover: new FakeFailover({ lookup, now: clock.now }) },
+    domains: { failover: new FakeFailover({ lookup, now: clock.now }), limits },
   };
   services.domains.email = createEmailService(services);
   setEmailRuntime(services, {
@@ -168,6 +172,7 @@ export function harness(
     s3,
     jobs,
     services,
+    limits,
     async request(method, path, options = {}) {
       return api.request(
         new Request(`http://voice.test${path}`, {

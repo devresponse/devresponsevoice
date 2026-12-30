@@ -847,7 +847,7 @@ export class HeldCall {
     const info = this.#info;
     if (info === null || billedSeconds <= this.#state.connectedSeconds) return;
     this.#state.connectedSeconds = billedSeconds;
-    // The finish writes the call's seconds to billing.usage once, from this reading (finish.ts).
+    // Holds the credits of the next stretch of the call; the finish charges for this reading (finish.ts).
     const reading = await this.#write(async (tx) => {
       return domain(this.#o.services, 'limits').clock(tx, {
         callId: this.callId,
@@ -856,7 +856,7 @@ export class HeldCall {
         connectedSeconds: billedSeconds,
       });
     });
-    if (reading.secondsLeft !== null && reading.secondsLeft <= 0 && this.#state.wrapUpAt === null) {
+    if (reading.secondsLeft <= 0 && this.#state.wrapUpAt === null) {
       // Warn once and hang up within NO_MINUTES_WRAP_UP_MS, keeping the first deadline.
       this.#state.wrapUpAt = this.#now() + CALL_TIMING.NO_MINUTES_WRAP_UP_MS;
       await this.#write(async () => {});
