@@ -73,6 +73,47 @@ async function readOpsOrg(s: ServicesOf, id: OrgId): Promise<OrgRow> {
   return row;
 }
 
+/**
+ * Turns Voice on for an organization the kit answers `active` for: its row, with the kit's name, and its
+ * call settings. One that is on already keeps its settings but takes the time zone and language given.
+ */
+export async function enableOrg(
+  s: ServicesOf,
+  id: OrgId,
+  place: { timezone: string; locale: string },
+): Promise<OrgRow> {
+  let answer: Awaited<ReturnType<ReturnType<typeof kitClientFor>['organization']>>;
+  try {
+    answer = await kitClientFor(s).organization(id);
+  } catch (error) {
+    if (error instanceof KitLookupError) {
+      s.logger.warn('could not read the kit to enable an organization', { org_id: id, reason: error.reason });
+      throw new DomainError('unavailable', 'The kit could not be read; try again shortly.', { cause: error });
+    }
+    throw error;
+  }
+  if (!answer.found) throw new DomainError('not_found', 'The kit has no organization with that ID.');
+  const { name, status } = answer.value;
+  if (status !== 'active') {
+    throw new DomainError('conflict', `The kit answers ${status} for that organization, so Voice can't be enabled.`);
+  }
+  const now = s.now();
+  const read = { name, timezone: place.timezone, locale: place.locale, kit_status: 'active', kit_synced_at: now };
+  return withPlatform(s.db, async (tx) => {
+    const enabled = await core(tx, (db) =>
+      db
+        .insertInto('core.orgs')
+        .values({ id, kit_status_at: now, ...read })
+        .onConflict((oc) => oc.column('id').doUpdateSet(read))
+        .returningAll()
+        .executeTakeFirstOrThrow(),
+    );
+    // The call settings with their defaults; an organization enabled again keeps the ones it has.
+    await writeCallSettings(tx, id, {});
+    return enabled;
+  });
+}
+
 export function registerOpsOrgRoutes(routes: Router): void {
   routes.openapi(opsPlatform.listOpsOrgs, async (c) => {
     const s = services(c);
@@ -114,55 +155,7 @@ export function registerOpsOrgRoutes(routes: Router): void {
   routes.openapi(opsPlatform.enableOpsOrg, async (c) => {
     const s = services(c);
     const { id } = c.req.valid('param');
-    const body = c.req.valid('json');
-    let answer: Awaited<ReturnType<ReturnType<typeof kitClientFor>['organization']>>;
-    try {
-      answer = await kitClientFor(s).organization(id);
-    } catch (error) {
-      if (error instanceof KitLookupError) {
-        s.logger.warn('could not read the kit to enable an organization', { org_id: id, reason: error.reason });
-        throw new DomainError('unavailable', 'The kit could not be read; try again shortly.', { cause: error });
-      }
-      throw error;
-    }
-    if (!answer.found) throw new DomainError('not_found', 'The kit has no organization with that ID.');
-    if (answer.value.status !== 'active') {
-      throw new DomainError(
-        'conflict',
-        `The kit answers ${answer.value.status} for that organization, so Voice can't be enabled.`,
-      );
-    }
-    const now = s.now();
-    const row = await withPlatform(s.db, async (tx) => {
-      const enabled = await core(tx, (db) =>
-        db
-          .insertInto('core.orgs')
-          .values({
-            id,
-            name: answer.value.name,
-            timezone: body.timezone,
-            locale: body.locale,
-            kit_status: 'active',
-            kit_status_at: now,
-            kit_synced_at: now,
-          })
-          .onConflict((oc) =>
-            oc.column('id').doUpdateSet({
-              name: answer.value.name,
-              timezone: body.timezone,
-              locale: body.locale,
-              kit_status: 'active',
-              kit_synced_at: now,
-            }),
-          )
-          .returningAll()
-          .executeTakeFirstOrThrow(),
-      );
-      // The call settings with their defaults; an organization enabled again keeps the ones it has.
-      await writeCallSettings(tx, id, {});
-      return enabled;
-    });
-    return c.json(await opsOrgJson(s, row), 200);
+    return c.json(await opsOrgJson(s, await enableOrg(s, id, c.req.valid('json'))), 200);
   });
 
   routes.openapi(opsPlatform.getOpsOrg, async (c) => {

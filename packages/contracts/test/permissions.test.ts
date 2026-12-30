@@ -67,6 +67,9 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['GET', '/v1/openapi.json', 'openapi'],
   ['GET', '/v1/org', 'org'],
   ['PATCH', '/v1/org', 'org'],
+  // docs/design/billing-design.md, section 10
+  ['PUT', '/v1/orgs/{id}/enrolment', 'enrolments'],
+  ['GET', '/v1/orgs/{id}/enrolment', 'enrolments'],
   ['GET', '/v1/agents', 'agents'],
   ['POST', '/v1/agents', 'agents'],
   ['GET', '/v1/agents/{id}', 'agents'],
@@ -280,11 +283,12 @@ function keysOf(rule: ScopeRule): readonly VoicePermission[] {
 }
 
 describe('the voice.* catalog (10.9 "Permissions")', () => {
-  it('has the ten keys 10.9 lists, in its order (review item 54 added voice.calls.manage)', () => {
+  it('has the ten keys 10.9 lists, in its order, and the one the billing design adds (QUESTIONS.md Q285)', () => {
     const row = DESIGN.split('\n').find((line) => line.startsWith('| Permissions |')) ?? '';
     const listed = [...row.matchAll(/`(voice\.[a-z]+\.[a-z]+)`/g)].map((match) => match[1]);
     expect(listed).toHaveLength(10);
-    expect([...VOICE_PERMISSIONS]).toEqual(listed);
+    expect(VOICE_PERMISSIONS.filter((key) => key !== 'voice.enrolments.manage') as string[]).toEqual(listed);
+    expect(VOICE_PERMISSIONS).toHaveLength(11);
   });
 
   it('describes each key in one line', () => {
@@ -298,7 +302,7 @@ describe('the voice.* catalog (10.9 "Permissions")', () => {
     }
   });
 
-  it('parses only the ten keys', () => {
+  it('parses only the keys of the catalog', () => {
     for (const key of VOICE_PERMISSIONS) expect(VoicePermissionSchema.parse(key)).toBe(key);
     for (const bad of ['voice.*', 'voice.calls.write', 'voice.ops', 'admin.orgs.read', 'VOICE.CALLS.READ', '']) {
       expect(VoicePermissionSchema.safeParse(bad).success).toBe(false);
@@ -641,7 +645,9 @@ describe('the other named and derived rules', () => {
   });
 
   it('opens the events stream to any organization key that reads something (10.9, 12)', () => {
-    for (const key of ORG_KEYS) expect(isRequestAllowed([key], 'GET', 'events')).toBe(true);
+    // The enrolment key reads nothing of its own organization (QUESTIONS.md Q285).
+    const readers = ORG_KEYS.filter((key) => key !== 'voice.enrolments.manage');
+    for (const key of readers) expect(isRequestAllowed([key], 'GET', 'events')).toBe(true);
     expect(isRequestAllowed([], 'GET', 'events')).toBe(false);
     expect(requiredScope('POST', 'events')).toBeNull();
   });
@@ -696,11 +702,11 @@ describe('DR-Act-As (10.4 "Act as an organization")', () => {
     }
   });
 
-  it('is refused on /v1/ops and on credentials, and reads billing without changing it', () => {
+  it('is refused on /v1/ops, on credentials and on enrolments, and reads billing without changing it', () => {
     for (const group of OPS_GROUPS) {
       for (const method of METHODS) expect(requiredScope(method, group, { actAs: true })).toBeNull();
     }
-    expect(V1_GROUPS.filter((group) => ROUTE_SCOPES[group].actAs === 'refused')).toEqual(['credentials']);
+    expect(V1_GROUPS.filter((group) => ROUTE_SCOPES[group].actAs === 'refused')).toEqual(['enrolments', 'credentials']);
     for (const group of BILLING_GROUPS) {
       expect(ROUTE_SCOPES[group].actAs).toBe('read_only');
       for (const method of WRITE_METHODS) {

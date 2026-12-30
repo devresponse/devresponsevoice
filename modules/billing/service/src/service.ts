@@ -73,6 +73,7 @@ import {
   MONTH_COLUMNS,
   type MonthUse,
   managedTermsOf,
+  monthBrought,
   monthMilli,
   openFreeAccount,
   openMonth,
@@ -118,8 +119,8 @@ export const LIMITS_CHANGED_EVENT = 'billing.limits.changed.v1';
 /** The internal event of an alert about the month's credits, once per month and kind (billing.outbox). */
 export const ALERT_RAISED_EVENT = 'billing.alert.raised.v1';
 
-/** What changed an account's terms: the operator's PUT or DELETE, or changeManagedTerms. */
-export type LimitsChange = 'managed_put' | 'managed_terms' | 'managed_ended';
+/** What changed an account's terms: the operator's PUT or DELETE, changeManagedTerms, or a trial. */
+export type LimitsChange = 'managed_put' | 'managed_terms' | 'managed_ended' | 'trial_started' | 'trial_ended';
 
 /** Everything one method reads of the account, at the service's clock. */
 export interface LimitsSnapshot {
@@ -617,13 +618,6 @@ export class BillingLimitsService implements BillingLimits {
     });
   }
 
-  // Loading -----------------------------------------------------------------------------------------------
-
-  /**
-   * Reads the organization's account (opened as `free` when it has none), the month it names and its
-   * `orgs` row; with `lock`, under the organization's lock. Credits the month brings come here, the first
-   * time the account is read once they are due.
-   */
   // The tier ------------------------------------------------------------------------------------------
 
   async hasFeature(tx: OrgTransaction, feature: PlanFeature): Promise<boolean> {
@@ -663,6 +657,33 @@ export class BillingLimitsService implements BillingLimits {
     });
   }
 
+  /**
+   * Says that the account's terms changed, in the transaction of the change: the internal event for the
+   * other modules, and `billing.plan_changed` for the organization when its tier or its state is another
+   * one than `before`. Answers the account as it is now. The caller holds the lock.
+   */
+  async announce(tx: OrgTransaction, before: LimitsSnapshot, change: LimitsChange): Promise<LimitsSnapshot> {
+    const after = await this.snapshot(tx, { lock: true });
+    await limitsChanged(tx, after, change);
+    if (before.terms.key !== after.terms.key || before.account.state !== after.account.state) {
+      const data = {
+        plan: after.terms.key,
+        previous_plan: before.terms.key,
+        interval: null,
+        state: after.account.state,
+      };
+      await scoped(tx, () => this.#events.emit(tx, { type: 'billing.plan_changed', data }));
+    }
+    return after;
+  }
+
+  // Loading -----------------------------------------------------------------------------------------------
+
+  /**
+   * Reads the organization's account (opened as `free` when it has none), the month it names and its
+   * `orgs` row; with `lock`, under the organization's lock. Credits the month brings come here, the first
+   * time the account is read once they are due.
+   */
   async #load(db: BillingTransaction, tx: OrgTransaction, lock: boolean): Promise<LimitsSnapshot> {
     const now = this.#now();
     const org = await db
@@ -895,11 +916,12 @@ export class BillingLimitsService implements BillingLimits {
     const { remaining, held } = await creditBalance(db, orgId, now);
     const out = this.#catalog.rate('voice_out');
     const inSeconds = (milli: number): number => (out.milli === 0 ? 0 : Math.ceil((milli * out.per) / out.milli));
-    const { outboundMilli, outboundSeconds: _, ...counts } = month;
+    const { outboundMilli, outboundSeconds: _, trialMilli: __, ...counts } = month;
     return {
       cycleStart: account.cycleStart,
       cycleEnd: account.cycleEnd,
       ...counts,
+      includedMilli: monthBrought(month),
       remainingMilli: remaining,
       heldMilli: held,
       includedSeconds: seconds(out, month.usedMilli + remaining),
@@ -916,7 +938,9 @@ export class BillingLimitsService implements BillingLimits {
     const { account, now } = loaded;
     const row = await selectMonth(db, tx.orgId, account.cycleStart);
     if (row === undefined) return;
-    const { usedMilli, includedMilli } = parseMonth(row);
+    const month = parseMonth(row);
+    const { usedMilli } = month;
+    const includedMilli = monthBrought(month);
     const { remaining } = await creditBalance(db, tx.orgId, now);
     const data = {
       cycle: localDate(account.cycleStart, loaded.timeZone),

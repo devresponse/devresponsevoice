@@ -63,7 +63,8 @@ export interface PackTerms {
 
 export const itemId = (item: { key: string; version: number }): string => `${item.key}@${item.version}`;
 
-const milli = (credits: number): number => credits * MILLI_PER_CREDIT;
+/** A number of credits in thousandths. */
+export const milliOf = (credits: number): number => credits * MILLI_PER_CREDIT;
 
 /** The features of a list in the database, without any this release doesn't know. */
 function knownFeatures(stored: readonly string[]): PlanFeature[] {
@@ -92,7 +93,7 @@ export class Catalog {
           version: version.version,
           agreed: plan.agreed,
           onSale: version.on_sale,
-          creditsMilli: version.credits === null ? null : milli(version.credits),
+          creditsMilli: version.credits === null ? null : milliOf(version.credits),
           features: version.features,
           limits: version.limits,
           callLimitSeconds: version.call_limit_seconds,
@@ -188,7 +189,7 @@ function packTerms(pack: CatalogPack): PackTerms {
     id: itemId(pack),
     key: pack.key,
     version: pack.version,
-    creditsMilli: milli(pack.credits),
+    creditsMilli: milliOf(pack.credits),
     currency: pack.currency,
     amountMinor: pack.amount_minor,
     onSale: pack.on_sale,

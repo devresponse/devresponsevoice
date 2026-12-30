@@ -8,12 +8,14 @@ import {
   MILLI_PER_CREDIT,
   PLAN_FEATURES,
   type PlanLimits,
+  type TrialOffer,
   unitsFor,
 } from '@devresponse/voice-contracts';
-import { type MonthUse, storedAllowances } from './account.ts';
+import { type MonthUse, monthBrought, storedAllowances } from './account.ts';
 import type { Catalog, PlanTerms, PriceTerms } from './catalog/catalog.ts';
 import type { CreditBalance, CreditKind, CreditLot } from './credits/ledger.ts';
 import type { LimitsSnapshot } from './service.ts';
+import type { TrialState } from './trials.ts';
 
 /** Thousandths as a number of credits: 12,500 is 12.5. */
 export const credits = (milli: number): number => milli / MILLI_PER_CREDIT;
@@ -66,7 +68,13 @@ export function usageView(month: MonthUse) {
   };
 }
 
-export function accountView(snapshot: LimitsSnapshot, balance: CreditBalance) {
+export const trialView = (trial: TrialOffer) => ({
+  status: trial.status,
+  available_from: trial.availableFrom?.toISOString() ?? null,
+  ends_at: trial.endsAt?.toISOString() ?? null,
+});
+
+export function accountView(snapshot: LimitsSnapshot, balance: CreditBalance, { trial, heldUntil }: TrialState) {
   const { account, effect, month, terms } = snapshot;
   return {
     state: account.state,
@@ -75,13 +83,15 @@ export function accountView(snapshot: LimitsSnapshot, balance: CreditBalance) {
     currency: account.currency,
     month_start: account.cycleStart.toISOString(),
     month_end: account.cycleEnd.toISOString(),
-    month_credits: credits(month.includedMilli),
+    month_credits: credits(monthBrought(month)),
     credits: balanceView(balance),
     usage: usageView(month),
     features: [...terms.features],
     limits: limitsView(terms.limits),
     call_limit_seconds: effect.callLimitSeconds,
     trial_ends_at: effect.trialEndsAt?.toISOString() ?? null,
+    trial: trialView(trial),
+    held_until: heldUntil?.toISOString() ?? null,
     grace_ends_at: effect.graceEndsAt?.toISOString() ?? null,
     paid_until: effect.paidUntil?.toISOString() ?? null,
   };
@@ -192,12 +202,12 @@ export function opsAccountView(
     currency,
     cycle_start: account.cycleStart.toISOString(),
     cycle_end: account.cycleEnd.toISOString(),
-    month_credits: credits(month.includedMilli),
+    month_credits: credits(monthBrought(month)),
     used_credits: credits(month.usedMilli),
     uncharged_credits: credits(month.absorbedMilli),
     credits: balanceView(balance),
     usage: {
-      included_seconds: unitsFor(catalog.rate('voice_in'), month.includedMilli),
+      included_seconds: unitsFor(catalog.rate('voice_in'), monthBrought(month)),
       used_seconds: month.callSeconds,
       outbound_seconds: month.outboundSeconds,
       overage_amount: { amount_minor: 0, currency },

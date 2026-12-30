@@ -13,16 +13,34 @@
 // - `billing.send_plans`: every minute, sends one `billing.send_plan` per organization whose tier AUTH
 //   may not know; `billing.send_plan` tells it (plan-roles.ts). Neither does anything on a server
 //   without the client that may write plans.
+// - `billing.trials`: every hour, sends one `billing.trial` per organization whose trial ended or ends
+//   within three days; `billing.trial` sends the reminder or moves the account to Free (trials.ts).
+// - `billing.email_notices`: every minute, sends one `billing.email_notice` per one-time email not sent
+//   yet (notices.ts).
 
-import { domain, jobServices } from '@devresponse/voice-api-kit';
+import { domain, jobServices, type Services } from '@devresponse/voice-api-kit';
+import type { Logger } from '@devresponse/voice-core';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
-import { emailAlert, pendingAlerts } from './alerts.ts';
+import { emailAlert, pendingAlerts, type TellManagersDeps } from './alerts.ts';
 import { ensureCatalog } from './catalog/apply.ts';
 import { catalog } from './catalog/catalog.ts';
+import { limitsOf } from './context.ts';
+import { emailNotice, pendingNotices } from './notices.ts';
 import { plansToSend, sendPlan } from './plan-roles.ts';
 import { scoped } from './tables.ts';
+import { lookAtTrial, trialsToLookAt } from './trials.ts';
+
+/** How a job tells an organization's billing managers something. */
+function tellWith(services: Services, logger: Logger): TellManagersDeps {
+  return {
+    people: domain(services, 'people'),
+    // Through failover, so each send records its outcome and the email fallback can switch on its own (7.3).
+    sendMail: (mail) => domain(services, 'failover').withFailover('email', (mailer) => mailer.send(mail)),
+    logger,
+  };
+}
 
 export const emailAlertJob = defineJob({
   name: 'limits.email_alert',
@@ -33,14 +51,7 @@ export const emailAlertJob = defineJob({
   async run(job) {
     const services = jobServices(job);
     const outcome = await emailAlert(
-      {
-        db: services.db,
-        people: domain(services, 'people'),
-        // Through failover, so each send records its outcome and the email fallback can switch on its own (7.3).
-        sendMail: (mail) => domain(services, 'failover').withFailover('email', (mailer) => mailer.send(mail)),
-        logger: job.logger,
-        now: services.now,
-      },
+      { db: services.db, now: services.now, ...tellWith(services, job.logger) },
       job.data,
     );
     job.logger.info('billing alert email', { alert_id: job.data.alertId, outcome });
@@ -170,12 +181,76 @@ export const sendPlansJob = defineJob({
   },
 });
 
+// Trials, and the emails sent once -----------------------------------------------------------------
+
+export const trialJob = defineJob({
+  name: 'billing.trial',
+  data: z.strictObject({ orgId: z.string().min(1) }),
+  policy: 'exclusive',
+  retry: { limit: 5, delaySeconds: 30, backoff: true, maxDelaySeconds: 600 },
+  timeoutSeconds: 60,
+  async run(job) {
+    const services = jobServices(job);
+    const deps = { limits: limitsOf(services), events: domain(services, 'events') };
+    const outcome = await withOrg(job.db, job.data.orgId, (tx) => lookAtTrial(deps, tx));
+    if (outcome !== 'nothing') job.logger.info('free trial', { outcome });
+  },
+});
+
+export const trialsJob = defineJob({
+  name: 'billing.trials',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 120,
+  schedules: [{ cron: '10 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const due = await trialsToLookAt(job.db, jobServices(job).now());
+    for (const orgId of due) await job.send(trialJob, { orgId }, { singletonKey: orgId });
+    if (due.length > 0) job.logger.info('free trials sent to look at', { count: due.length });
+  },
+});
+
+export const emailNoticeJob = defineJob({
+  name: 'billing.email_notice',
+  data: z.strictObject({ orgId: z.string().min(1), noticeId: z.string().min(1) }),
+  policy: 'exclusive',
+  retry: { limit: 10, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
+  timeoutSeconds: 120,
+  async run(job) {
+    const services = jobServices(job);
+    const outcome = await emailNotice(
+      { db: services.db, now: services.now, ...tellWith(services, job.logger) },
+      job.data,
+    );
+    job.logger.info('billing notice email', { notice_id: job.data.noticeId, outcome });
+  },
+});
+
+export const emailNoticesJob = defineJob({
+  name: 'billing.email_notices',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 120,
+  schedules: [{ cron: '* * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const pending = await pendingNotices(job.db);
+    for (const { id, orgId } of pending) {
+      await job.send(emailNoticeJob, { orgId, noticeId: id }, { singletonKey: id });
+    }
+    if (pending.length > 0) job.logger.info('billing notices sent for their email', { count: pending.length });
+  },
+});
+
 export const jobs = [
   applyCatalogJob,
   emailAlertJob,
   emailAlertsJob,
+  emailNoticeJob,
+  emailNoticesJob,
   rollCycleJob,
   rollCyclesJob,
   sendPlanJob,
   sendPlansJob,
+  trialJob,
+  trialsJob,
 ];

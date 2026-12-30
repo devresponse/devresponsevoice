@@ -70,6 +70,7 @@ export interface BillingPeriodsTable {
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
   included_milli: DefaultBigInt;
+  trial_milli: DefaultBigInt;
   used_milli: DefaultBigInt;
   absorbed_milli: DefaultBigInt;
   outbound_milli: DefaultBigInt;
@@ -142,6 +143,9 @@ export interface BillingTables {
   'billing.credit_holds': WithNumbers<Generated_['billing.credit_holds'], 'milli'>;
   'billing.credit_gifts': WithNumbers<Generated_['billing.credit_gifts'], 'milli'>;
   'billing.plan_pushes': WithNumbers<Generated_['billing.plan_pushes'], 'version'>;
+  'billing.enrolments': WithNumbers<Generated_['billing.enrolments'], 'version'>;
+  'billing.trials': WithNumbers<Generated_['billing.trials'], 'credits_milli'>;
+  'billing.notices': Omit<Generated_['billing.notices'], 'data'> & { data: Json<Record<string, unknown>> };
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */

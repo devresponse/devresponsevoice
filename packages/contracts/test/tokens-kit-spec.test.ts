@@ -21,6 +21,7 @@ const KIT_TOKEN_SPEC_VERSIONS: ReadonlyArray<{ version: number; fingerprint: str
   { version: 2, fingerprint: '428cf264c025ea8149520cfec99a157a9b7abd1999e15ea6f3a6590f7297cfba' },
   { version: 3, fingerprint: '150ee00aa510091a7d293d84a24785d0cc356049c292dd174130caabce58bef9' },
   { version: 4, fingerprint: '6f98f9db782ab26a9bc67eb39efab844d524b8771e5fe84656090129e78f2446' },
+  { version: 5, fingerprint: '2a6826043d9a01aa3f66cd9a21bed7973a6a6ae4ef516808457f6622e6f7851d' },
 ];
 
 /** The one rule that matches, so a test names a missing or doubled rule plainly. */
@@ -189,6 +190,12 @@ describe("spec/kit-token.json: the kit's obligations", () => {
 
   it('lists the tenth permission, voice.calls.manage, for the kit to add (review item 54)', () => {
     expect(spec.permissions.map((permission) => permission.key)).toContain('voice.calls.manage');
-    expect(spec.permissions).toHaveLength(10);
+    expect(spec.permissions).toHaveLength(11);
+  });
+
+  it("keeps the enrolment permission for a product's own server (QUESTIONS.md Q285)", () => {
+    const rule = ruleAbout(/voice\.enrolments\.manage/);
+    expect(rule).toMatch(/no role the kit gives by itself/);
+    expect(rule).toMatch(/Voice also takes it only from the organizations it is configured to trust/);
   });
 });

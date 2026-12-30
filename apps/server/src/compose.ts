@@ -26,7 +26,7 @@ import {
   type Services,
 } from '@devresponse/voice-api-kit';
 import { createAppointmentService } from '@devresponse/voice-appointments';
-import { createBillingLimits } from '@devresponse/voice-billing-service';
+import { createBillingLimits, createEnrolments } from '@devresponse/voice-billing-service';
 import {
   createCodeMessageService,
   createMessageService,
@@ -263,7 +263,9 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   domains.contacts = createContactService({ now });
 
   // W1-LIM, W1-KNOW, W1-APPT, W1-RUN
-  domains.limits = createBillingLimits({ events, now });
+  const limits = createBillingLimits({ events, now });
+  domains.limits = limits;
+  domains.enrolments = createEnrolments({ db, limits });
   // Search and warm-up read `adapters` and `domains.failover` when they run (knowledge QUESTIONS.md Q20, Q22).
   domains.knowledge = createKnowledgeService(services);
   domains.knowledgePurge = createKnowledgePurge({ db, adapters: lookup, now, logger });

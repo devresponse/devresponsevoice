@@ -159,6 +159,7 @@ export const EVENT_PAYLOAD_SAMPLES: { readonly [T in EventType]: EventData<T> } 
     cap: { amount_minor: 5000, currency: 'CAD' },
     overage: { amount_minor: 5004, currency: 'CAD' },
   },
+  'billing.trial_ending': { ends_at: '2026-12-02T00:00:00Z' },
   'billing.past_due': { grace_ends_at: '2026-12-11T00:00:00Z' },
   'billing.invoice_paid': {
     invoice_id: 'inv_77',

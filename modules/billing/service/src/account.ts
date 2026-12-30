@@ -45,7 +45,10 @@ export interface LimitsAccount {
 
 /** What the month has used so far (billing.periods), as numbers. Credits are thousandths. */
 export interface MonthUse {
+  /** What the tier or the operator gives for the month. */
   includedMilli: number;
+  /** What a trial that started in the month gave. */
+  trialMilli: number;
   usedMilli: number;
   absorbedMilli: number;
   outboundMilli: number;
@@ -67,6 +70,7 @@ export interface MonthUse {
 /** Each counter's column in billing.periods. */
 export const MONTH_COLUMNS = {
   includedMilli: 'included_milli',
+  trialMilli: 'trial_milli',
   usedMilli: 'used_milli',
   absorbedMilli: 'absorbed_milli',
   outboundMilli: 'outbound_milli',
@@ -90,6 +94,9 @@ export function parseMonth(row: Selectable<BillingPeriodsTable>): MonthUse {
     Object.entries(MONTH_COLUMNS).map(([name, column]) => [name, Number(row[column])]),
   ) as unknown as MonthUse;
 }
+
+/** Every credit the month brought: the tier's or the operator's, and a trial's. */
+export const monthBrought = (month: MonthUse): number => month.includedMilli + month.trialMilli;
 
 export function parseAccount(row: Selectable<BillingAccountsTable>): LimitsAccount {
   return {

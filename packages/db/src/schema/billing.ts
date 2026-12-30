@@ -138,6 +138,17 @@ export interface BillingCreditLotsTable {
   updated_at: Generated<Date>;
 }
 
+export interface BillingEnrolmentsTable {
+  org_id: string;
+  product_org_id: string;
+  business_ref: string;
+  version: string;
+  claim_final_at: Date | null;
+  trial_used: Generated<boolean>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingEventVersionsTable {
   org_id: string | null;
   aggregate_type: string;
@@ -154,6 +165,18 @@ export interface BillingLiveCallsTable {
   reserved_seconds: Generated<number>;
   reserved_cycle_start: Date | null;
   connected_seconds: Generated<number>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface BillingNoticesTable {
+  id: string;
+  org_id: string;
+  kind: string;
+  notice_key: string;
+  data: Json;
+  emailed_at: Date | null;
+  email_outcome: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -212,6 +235,7 @@ export interface BillingPeriodsTable {
   ai_text_replies: Generated<string>;
   emails_received: Generated<string>;
   instant_answers: Generated<string>;
+  trial_milli: Generated<string>;
 }
 
 export interface BillingPlanPushesTable {
@@ -282,6 +306,23 @@ export interface BillingTextCountsTable {
   updated_at: Generated<Date>;
 }
 
+export interface BillingTrialsTable {
+  id: string;
+  org_id: string;
+  product_org_id: string | null;
+  business_ref: string | null;
+  plan_key: string;
+  plan_version: number;
+  credits_milli: string;
+  started_at: Date;
+  ends_at: Date;
+  started_by: string;
+  given_reason: string | null;
+  ended_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingUsageTable {
   id: GeneratedAlways<string>;
   org_id: string;
@@ -312,8 +353,10 @@ export interface BillingTables {
   'billing.credit_gifts': BillingCreditGiftsTable;
   'billing.credit_holds': BillingCreditHoldsTable;
   'billing.credit_lots': BillingCreditLotsTable;
+  'billing.enrolments': BillingEnrolmentsTable;
   'billing.event_versions': BillingEventVersionsTable;
   'billing.live_calls': BillingLiveCallsTable;
+  'billing.notices': BillingNoticesTable;
   'billing.outbox': BillingOutboxTable;
   'billing.packs': BillingPacksTable;
   'billing.periods': BillingPeriodsTable;
@@ -323,5 +366,6 @@ export interface BillingTables {
   'billing.prices': BillingPricesTable;
   'billing.rates': BillingRatesTable;
   'billing.text_counts': BillingTextCountsTable;
+  'billing.trials': BillingTrialsTable;
   'billing.usage': BillingUsageTable;
 }

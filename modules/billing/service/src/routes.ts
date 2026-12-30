@@ -9,12 +9,14 @@
 // - PUT puts the organization on a managed plan with its allowances and call limit, or changes a
 //   managed account's; the month and what it used stay, and its credits move by the difference, as with
 //   changeManagedTerms. Turning a Free account managed gives it outbound `all` (14.3 Enterprise "All");
-//   the operator's outbound switch is PATCH /v1/ops/orgs/{id}. An organization on a trial or a paid
-//   tier is refused (QUESTIONS.md Q11).
+//   the operator's outbound switch is PATCH /v1/ops/orgs/{id}. A trial ends then; an organization on a
+//   paid tier is refused (QUESTIONS.md Q11).
 // - DELETE ends a managed plan: Free's terms and credits apply at once.
 // Both take `If-Match` with the account's ETag (10.4 "Concurrency").
 //
 // /v1/ops/billing/accounts/{org}/credits: gifts of credits (gifts.ts).
+//
+// /v1/billing/trial and /v1/ops/billing/accounts/{org}/trial: the free trial (trials.ts).
 
 import {
   assertIfMatch,
@@ -28,13 +30,14 @@ import {
 } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
-import { checkCallLimit, storedAllowances } from './account.ts';
+import { checkCallLimit, monthBrought, storedAllowances } from './account.ts';
 import { accountsPage } from './accounts.ts';
 import { limitsOf } from './context.ts';
 import { decideGift, giftsPage, giveCredits } from './gifts.ts';
 import { type LedgerPosition, ledgerPage, monthsPage } from './history.ts';
-import { type BillingLimitsService, type LimitsSnapshot, limitsChanged } from './service.ts';
+import type { BillingLimitsService, LimitsSnapshot } from './service.ts';
 import { scoped } from './tables.ts';
+import { startTrial, trialState } from './trials.ts';
 import {
   accountView,
   balanceView,
@@ -58,9 +61,22 @@ routes.openapi(billing.listBillingPlans, async (c) => {
 
 routes.openapi(billing.getBillingAccount, async (c) => {
   const limits = limitsOf(services(c));
-  const { snapshot, balance } = await withOrg(services(c).db, c.get('orgId'), (tx) => limits.statement(tx));
-  return c.json(accountView(snapshot, balance), 200);
+  return c.json(await withOrg(services(c).db, c.get('orgId'), (tx) => ownAccount(limits, tx)), 200);
 });
+
+routes.openapi(billing.startTrial, async (c) => {
+  const { db } = services(c);
+  const limits = limitsOf(services(c));
+  const start = { by: c.get('caller').userId };
+  return c.json(await startTrial({ db, limits }, c.get('orgId'), start, (tx) => ownAccount(limits, tx)), 200);
+});
+
+/** The account as the organization's own routes show it. */
+async function ownAccount(limits: BillingLimitsService, tx: OrgTransaction) {
+  const { snapshot, balance } = await limits.statement(tx);
+  const state = await scoped(tx, (db) => trialState(db, tx.orgId, snapshot.account, snapshot.now));
+  return accountView(snapshot, balance, state);
+}
 
 routes.openapi(billing.getBillingCredits, async (c) => {
   const limits = limitsOf(services(c));
@@ -90,7 +106,7 @@ routes.openapi(billing.listBillingCycles, async (c) => {
   const items = page.months.map(({ start, end, month }) => ({
     month_start: start.toISOString(),
     month_end: end.toISOString(),
-    month_credits: credits(month.includedMilli),
+    month_credits: credits(monthBrought(month)),
     usage: usageView(month),
   }));
   const next = page.next === null ? null : encodeCursor({ start: page.next.toISOString() });
@@ -164,6 +180,15 @@ routes.openapi(opsBilling.getOpsBillingAccount, async (c) => {
   const { org } = c.req.valid('param');
   const limits = limitsOf(services(c));
   return c.json(await withOrg(services(c).db, org, (tx) => opsAccount(limits, tx)), 200);
+});
+
+routes.openapi(opsBilling.startOpsTrial, async (c) => {
+  const { org } = c.req.valid('param');
+  const { reason, days, credits: given } = c.req.valid('json');
+  const { db } = services(c);
+  const limits = limitsOf(services(c));
+  const start = { by: c.get('caller').userId, given: { reason, days, credits: given } };
+  return c.json(await startTrial({ db, limits }, org, start, (tx) => opsAccount(limits, tx)), 200);
 });
 
 routes.openapi(opsBilling.addCredits, async (c) => {
@@ -241,18 +266,30 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
   const view = await withOrg(db, org, async (tx) => {
     const before = await lockedForChange(c, limits, tx);
     const { account } = before;
-    if (account.state !== 'free' && account.state !== 'managed') {
+    if (account.state !== 'free' && account.state !== 'managed' && account.state !== 'trial') {
       throw new DomainError(
         'conflict',
-        'This organization has a trial or a paid subscription. End it first, then put the organization on a managed plan.',
+        'This organization has a paid subscription. End it first, then put the organization on a managed plan.',
       );
     }
     const wasManaged = account.state === 'managed';
+    // A trial ends here; its credits stay until they would have ended.
+    await scoped(tx, (db) =>
+      db
+        .updateTable('billing.trials')
+        .set({ ended_at: before.now })
+        .where('org_id', '=', org)
+        .where('ended_at', 'is', null)
+        .execute(),
+    );
     await scoped(tx, (db) =>
       db
         .updateTable('billing.accounts')
         .set({
           state: 'managed',
+          plan_key: null,
+          plan_version: null,
+          trial_ends_at: null,
           managed_allowances: JSON.stringify(allowances),
           // Left out, the 30-minute default applies (14.3 "Call limit"; ManagedAccountPutSchema).
           call_limit_seconds: body.call_limit_seconds ?? null,
@@ -262,7 +299,7 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
         .execute(),
     );
     await limits.fitMonth(tx);
-    await limitsChanged(tx, await limits.snapshot(tx), 'managed_put');
+    await limits.announce(tx, before, 'managed_put');
     return opsAccount(limits, tx);
   });
   c.header('etag', etagOf(view));
@@ -291,7 +328,7 @@ routes.openapi(opsBilling.deleteManagedAccount, async (c) => {
         .execute(),
     );
     await limits.fitMonth(tx);
-    await limitsChanged(tx, await limits.snapshot(tx), 'managed_ended');
+    await limits.announce(tx, before, 'managed_ended');
   });
   return c.body(null, 204);
 });

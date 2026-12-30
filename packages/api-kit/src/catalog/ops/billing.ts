@@ -156,6 +156,16 @@ export const CreditGiftSchema = z
   })
   .meta({ id: 'CreditGift' });
 
+export const OpsTrialPostSchema = z
+  .object({
+    reason: text(500),
+    days: z.number().int().min(1).max(60).optional().meta({ description: "The usual trial's days when left out." }),
+    credits: z.number().int().nonnegative().max(BILLING_CREDITS.GIFT_ALONE_CREDITS).optional().meta({
+      description: "The usual trial's credits when left out.",
+    }),
+  })
+  .meta({ id: 'OpsTrialPost', description: 'One more trial for an organization on Free, whose business had its own.' });
+
 const OrgParams = z.object({ org: Id.meta({ param: { name: 'org', in: 'path' } }) });
 
 export const listOpsBillingAccounts = defineRoute(
@@ -210,6 +220,22 @@ export const deleteManagedAccount = defineRoute(
     summary: 'End a managed plan; Free limits apply',
     request: { params: OrgParams },
     responses: { 204: emptyResponse('Ended.') },
+  },
+);
+
+export const startOpsTrial = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'post',
+    path: '/v1/ops/billing/accounts/{org}/trial',
+    operationId: 'startOpsTrial',
+    tags,
+    summary: 'Give an organization on Free a trial, with a reason',
+    request: {
+      params: OrgParams,
+      body: { content: { 'application/json': { schema: OpsTrialPostSchema } }, required: true },
+    },
+    responses: { 200: jsonResponse(OpsBillingAccountSchema, 'The account, on its trial.') },
   },
 );
 
@@ -325,6 +351,7 @@ export const OPS_BILLING_ROUTES = [
   getOpsBillingAccount,
   putManagedAccount,
   deleteManagedAccount,
+  startOpsTrial,
   addCredits,
   listCreditGifts,
   approveCreditGift,

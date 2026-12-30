@@ -491,13 +491,14 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'save_customer',
     title: 'Set up or change a customer',
     description:
-      'Turns Voice on for an organization, or changes its outbound permission, allowances, chat replies or managed plan, or gives it AI credits. A large gift of credits waits until another operator approves it. Giving and approving ask for confirmation.',
+      'Turns Voice on for an organization, or changes its outbound permission, allowances, chat replies or managed plan, or gives it a free trial or AI credits. A large gift of credits waits until another operator approves it. Giving and approving ask for confirmation.',
     kind: 'write',
     actions: [
       'enableOpsOrg',
       'patchOpsOrg',
       'putOpsChatOrg',
       'putManagedAccount',
+      'startOpsTrial',
       'addCredits',
       'approveCreditGift',
       'declineCreditGift',
@@ -569,6 +570,7 @@ export const UI_ONLY: Readonly<Record<string, { what: string; page: string }>> =
   putContactPin: { what: "a contact's PIN", page: '/app/voice/contacts' },
   changePlan: { what: 'moving to another plan', page: '/app/voice/billing' },
   cancelPlan: { what: 'cancelling the plan', page: '/app/voice/billing' },
+  startTrial: { what: "starting the business's one free trial", page: '/app/voice/billing' },
 };
 
 /** Fields that hold a secret, on operations a tool runs: never offered, and refused when sent. */
@@ -598,6 +600,8 @@ export const NOT_FOR_TOOLS: Readonly<Record<string, string>> = {
   createCodeMessage: 'a system outside Voice sends its own one-time codes; a code must not pass through a chat',
   listCodeMessages: 'the system that asked for the codes follows them',
   getCodeMessage: 'the system that asked for the code follows it',
+  putEnrolment: "another DevResponse product's own server opens a business's account once it has verified it",
+  getEnrolment: 'the product that opened the account reads it',
 };
 
 /** Operations besides every DELETE that show a preview and run only when confirmed. */
@@ -607,6 +611,7 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'createCallTask',
   'startCampaign',
   'cancelCampaign',
+  'startOpsTrial',
   'addCredits',
   'approveCreditGift',
   'suspendOpsOrg',
