@@ -4,6 +4,7 @@
 
 import type { RouteConfig } from '@hono/zod-openapi';
 import { OPS_BILLING_ROUTES } from './ops/billing.ts';
+import { OPS_BILLING_CHECK_ROUTES } from './ops/billing-checks.ts';
 import { OPS_CHAT_ROUTES } from './ops/chat.ts';
 import { OPS_PLATFORM_ROUTES } from './ops/platform.ts';
 import { OPS_PROMO_ROUTES } from './ops/promos.ts';
@@ -22,6 +23,7 @@ import { OUTBOUND_ROUTES } from './v1/outbound.ts';
 import { SMS_ROUTES } from './v1/sms.ts';
 
 export * as opsBilling from './ops/billing.ts';
+export * as opsBillingChecks from './ops/billing-checks.ts';
 export * as opsChat from './ops/chat.ts';
 export * as opsPlatform from './ops/platform.ts';
 export * as opsPromos from './ops/promos.ts';
@@ -57,5 +59,6 @@ export const ROUTE_CATALOG: readonly RouteConfig[] = [
   ...OPS_PLATFORM_ROUTES,
   ...OPS_CHAT_ROUTES,
   ...OPS_BILLING_ROUTES,
+  ...OPS_BILLING_CHECK_ROUTES,
   ...OPS_PROMO_ROUTES,
 ];

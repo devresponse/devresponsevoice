@@ -702,6 +702,8 @@ describe("the operator's connector", () => {
       await run('get_platform_costs', 'getOpsChatSettings');
       await run('get_platform_costs', 'getOpsCatalog');
       expect((await run('get_platform_costs', 'getBillingProvider')).data).toMatchObject({ active: 'stripe' });
+      expect((await run('get_platform_costs', 'getBillingChecks')).data).toMatchObject({ last: null, open: 0 });
+      expect((await run('run_check', 'runBillingChecks')).data).toMatchObject({ findings: [] });
       expect((await run('list_customers', 'listOpsBillingOrders', { status: 'review' })).data.items).toEqual([]);
       expect((await run('list_customers', 'listOpsInvoices', { org_id: ORG })).data.items).toEqual([]);
     },
@@ -769,7 +771,10 @@ describe("the operator's connector", () => {
       await refusal(run('settle_payment', 'resolveOpsBillingOrder', order), 'not_found');
       const plan = { org: SECOND_ORG, refund: true, reason: 'They closed.' };
       await refusal(run('settle_payment', 'endOpsPlan', plan), 'conflict');
-      for (const action of ['refundOpsInvoice', 'resolveOpsBillingOrder', 'endOpsPlan']) done.add(action);
+      const finding = { id: 'bfind_nobody', note: 'A test payment.' };
+      await refusal(run('settle_payment', 'acceptBillingFinding', finding), 'not_found');
+      for (const action of ['refundOpsInvoice', 'resolveOpsBillingOrder', 'endOpsPlan', 'acceptBillingFinding'])
+        done.add(action);
     },
     LONG,
   );

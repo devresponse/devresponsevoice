@@ -4,8 +4,8 @@
 //
 // - `billing.top_ups` finds the organizations to look at each minute, and `billing.top_up` decides under the
 //   lock on the account. One charge at a time: an order of this kind blocks the next until it is settled.
-// - It rests while the plan is canceled or late, the organization is suspended, a payment is disputed, or a
-//   month waits to be renewed. It goes on by itself, but never with another plan than the owner said yes to.
+// - It rests while the plan is canceled or late, the organization is suspended, a payment is disputed, a
+//   month waits to be renewed, or the nightly check found balances or payments that don't agree. It goes on by itself, but never with another plan than the owner said yes to.
 // - A refused charge is given up at once and tried again hours later. After three in a row it goes off.
 
 import {
@@ -20,6 +20,7 @@ import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db
 import { type Kysely, type Selectable, sql } from 'kysely';
 import { ensureCatalog } from '../catalog/apply.ts';
 import type { Catalog, PackTerms } from '../catalog/catalog.ts';
+import { topUpsPaused } from '../checks/findings.ts';
 import { creditBalance } from '../credits/ledger.ts';
 import { moneyText } from '../money.ts';
 import { addNotice } from '../notices.ts';
@@ -161,7 +162,7 @@ async function soldPackTerms(
 export type TopUpOutcome =
   /** Enough credits, off, or not time yet. */
   | 'nothing'
-  /** Something else has to pass first: a cancellation, a dispute, a suspension. */
+  /** Something else has to pass first: a cancellation, a dispute, a suspension, an operator. */
   | 'rests'
   /** The month's most is reached. */
   | 'limit'
@@ -206,6 +207,7 @@ export async function topUpsDue(db: Kysely<VoiceDatabase>, now: Date, limit = TO
 
 /** Charges the card for one pack when the credits are below the owner's number. */
 export async function topUp(deps: PaymentDeps, orgId: OrgId): Promise<TopUpOutcome> {
+  if (await topUpsPaused(deps.db)) return 'rests';
   await ensureCatalog(deps.db, deps.limits.catalog, deps.now());
   const next = await withOrg(deps.db, orgId, async (tx) => {
     const before = await deps.limits.snapshot(tx, { lock: true });

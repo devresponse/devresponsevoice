@@ -81,6 +81,7 @@ export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
   'ops.billing.accounts': 'billing',
   'ops.billing.promos': 'billing',
   'ops.billing.margins': 'billing',
+  'ops.billing.checks': 'billing',
   'ops.billing.provider': 'billing',
 };
 

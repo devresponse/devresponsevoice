@@ -121,6 +121,15 @@ export interface BillingAlertsTable {
   created_at: Generated<Date>;
 }
 
+/** What a check of billing came to (checks/run.ts). */
+export interface StoredCheckResult {
+  checks: Array<{
+    name: 'balances' | 'usage' | 'payments' | 'catalog' | 'plan_roles';
+    found: number;
+    unfinished: string | null;
+  }>;
+}
+
 /** The generated tables whose bigint columns this package writes as numbers. */
 type Generated_ = ModuleTables<'billing'>;
 type WithNumbers<T, Required extends keyof T, Nullable extends keyof T = never> = Omit<T, Required | Nullable> &
@@ -170,6 +179,10 @@ export interface BillingTables {
     never,
     'amount_off_minor' | 'credits_milli'
   >;
+  'billing.checks': Omit<Generated_['billing.checks'], 'result'> & { result: Json<StoredCheckResult> };
+  'billing.findings': Omit<Generated_['billing.findings'], 'detail'> & {
+    detail: Json<Record<string, unknown>>;
+  };
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */

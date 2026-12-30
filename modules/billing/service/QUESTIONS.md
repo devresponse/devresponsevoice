@@ -237,3 +237,18 @@ What the design and the contracts left open while building the limits and then t
 - **Their price stays** as it was sold for as long as the plan has any, also for the ones added later. A new price in the catalog is for new plans.
 - **At most 20** without asking us. Each costs us a number at the phone company, and a stolen card must not buy a hundred.
 - **On an agreed plan** the operator sets how many numbers the organization may have, as before.
+
+### Q31. What the design leaves open about the nightly check
+
+**Design.** Section 9 has the five sentences that must be true, "A mismatch alerts an operator", and "A mismatch in the first or third check also pauses new top-ups".
+
+**Reading.**
+
+- **It never repairs.** A mismatch is a bug, a restore or somebody's hand. Changing a balance by itself would hide which.
+- **New top-ups** are the automatic ones, of every organization: they charge a card with nobody there. What a person buys goes on. A customer isn't told; their usual emails about few credits still come.
+- **It stays a finding** until a later look at the same thing finds it right, or an operator accepts it with a note. Otherwise one payment made by hand at the provider would stop top-ups for a month.
+- **Whose payments.** The account at the provider may sell other things. A payment that names no order, organization or subscription of ours is left out. With test keys, which several servers often share, so is one that names an order this server doesn't have; with live keys that is a finding.
+- **A price the provider doesn't have** is no mismatch: it learns of an item when it first sells it.
+- **AUTH isn't asked** which tier it has. Voice tells it each day, and it answers with the version it holds, so a refusal for an hour, or no answer for two days, is the mismatch.
+- **Emails** cost nothing and aren't in the design's list, so a missing row for one isn't looked for.
+- **Other modules' tables.** The check reads the IDs of finished calls, texts and replies as those modules, the way the observability module reads the calls. A list each module offers would only repeat what it counted, and the check is about what it forgot.

@@ -288,6 +288,9 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['DELETE', '/v1/ops/billing/promo-campaigns/{id}/codes/{code}', 'ops.billing.promos'],
   ['GET', '/v1/ops/billing/promo-campaigns/{id}/redemptions', 'ops.billing.promos'],
   ['GET', '/v1/ops/billing/margins', 'ops.billing.margins'],
+  ['GET', '/v1/ops/billing/checks', 'ops.billing.checks'],
+  ['POST', '/v1/ops/billing/checks', 'ops.billing.checks'],
+  ['POST', '/v1/ops/billing/findings/{id}/accept', 'ops.billing.checks'],
   ['GET', '/v1/ops/billing/provider', 'ops.billing.provider'],
   ['POST', '/v1/ops/billing/provider/leave', 'ops.billing.provider'],
   ['POST', '/v1/ops/billing/provider/stay', 'ops.billing.provider'],
@@ -405,7 +408,7 @@ describe('every route group in 10.4 and 14.6 has a scope', () => {
 
 describe('operator groups need voice.ops.* (10.4 "Scopes")', () => {
   it('has the eighteen /v1/ops groups and the rest under /v1', () => {
-    expect(OPS_GROUPS).toHaveLength(18);
+    expect(OPS_GROUPS).toHaveLength(19);
     expect(V1_GROUPS.length + OPS_GROUPS.length).toBe(ROUTE_GROUPS.length);
   });
 

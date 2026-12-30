@@ -45,7 +45,7 @@ type ProviderAnswer = { mode: 'test' | 'live'; changes: CatalogChange[] } | { mo
  */
 export async function runCatalogEverywhere(
   { db, adapters, catalog, now }: { db: Kysely<VoiceDatabase>; adapters: AdapterLookup; catalog: Catalog; now: Date },
-  input: { kind: CatalogRun['kind']; by: string },
+  input: { kind: CatalogRun['kind']; by: string | null },
 ): Promise<CatalogRun> {
   const run = await runCatalog(db, catalog, { kind: input.kind, requestedBy: input.by, now });
   // The same file is refused by our own tables: a provider must not follow it.

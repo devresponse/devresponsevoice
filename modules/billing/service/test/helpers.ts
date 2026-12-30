@@ -95,6 +95,8 @@ export async function ensureOrg(
 export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
     await scoped(tx, async (db) => {
+      await db.deleteFrom('billing.checks').execute();
+      await db.deleteFrom('billing.findings').execute();
       await db.deleteFrom('billing.refunds').execute();
       await db.deleteFrom('billing.disputes').execute();
       await db.deleteFrom('billing.invoices').execute();

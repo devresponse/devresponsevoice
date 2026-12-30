@@ -484,9 +484,16 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'get_platform_costs',
     title: 'Costs, margins and limits',
     description:
-      'Shows usage and vendor costs, margins, the price catalog, the payment provider, and the AI reply limits of the text chat.',
+      'Shows usage and vendor costs, margins, the price catalog, the payment provider, the nightly billing check, and the AI reply limits of the text chat.',
     kind: 'read',
-    actions: ['getOpsUsage', 'getMargins', 'getOpsCatalog', 'getBillingProvider', 'getOpsChatSettings'],
+    actions: [
+      'getOpsUsage',
+      'getMargins',
+      'getOpsCatalog',
+      'getBillingProvider',
+      'getBillingChecks',
+      'getOpsChatSettings',
+    ],
     defaults: [{ action: 'getOpsUsage' }],
   },
   {
@@ -535,9 +542,9 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'settle_payment',
     title: 'Refund a payment or end a paid plan',
     description:
-      "Pays an invoice back in whole or in part, settles a payment that didn't fit its order, or ends a customer's paid plan now. Look the payment up first with list_customers. Each asks for confirmation, and money that went back doesn't come again.",
+      "Pays an invoice back in whole or in part, settles a payment that didn't fit its order, ends a customer's paid plan now, or accepts a finding of the nightly billing check. Look the payment up first with list_customers. Each asks for confirmation, and money that went back doesn't come again.",
     kind: 'delete',
-    actions: ['refundOpsInvoice', 'resolveOpsBillingOrder', 'endOpsPlan'],
+    actions: ['refundOpsInvoice', 'resolveOpsBillingOrder', 'endOpsPlan', 'acceptBillingFinding'],
   },
   {
     name: 'switch_vendor',
@@ -566,9 +573,16 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'run_check',
     title: 'Run a test or a drill',
     description:
-      "Places a test call over an outbound route, starts a failure drill, checks a customer's vendor key again, rebuilds an organization's search index, or refreshes the national do-not-call list. A test call and a drill ask for confirmation.",
+      "Places a test call over an outbound route, starts a failure drill, checks a customer's vendor key again, rebuilds an organization's search index, refreshes the national do-not-call list, or runs the nightly billing check. A test call and a drill ask for confirmation.",
     kind: 'write',
-    actions: ['testOutboundRoute', 'startDrill', 'recheckOpsCredential', 'resyncSearchIndex', 'refreshDncl'],
+    actions: [
+      'testOutboundRoute',
+      'startDrill',
+      'recheckOpsCredential',
+      'resyncSearchIndex',
+      'refreshDncl',
+      'runBillingChecks',
+    ],
   },
   {
     name: 'update_platform_settings',
@@ -654,6 +668,7 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'refundOpsInvoice',
   'resolveOpsBillingOrder',
   'endOpsPlan',
+  'acceptBillingFinding',
   'suspendOpsOrg',
   'failoverVendor',
   'switchBackVendor',

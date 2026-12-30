@@ -26,6 +26,7 @@ import type { JobDefinition } from '@devresponse/voice-jobs';
 import {
   emailNoticeJob,
   emailNoticesJob,
+  nightlyCheckJob,
   paymentJob,
   paymentsJob,
   paymentsStuckJob,
@@ -34,6 +35,8 @@ import {
   promoAttemptsJob,
   rollCycleJob,
   rollCyclesJob,
+  sendPlanJob,
+  sendPlansJob,
   topUpJob,
   topUpsJob,
 } from '../src/jobs.ts';
@@ -62,6 +65,9 @@ export const PRO_YEAR = 'pro-year-cad@1';
 export const PACK = 'pack-1000-cad@1';
 
 const JOBS: readonly JobDefinition[] = [
+  nightlyCheckJob,
+  sendPlanJob,
+  sendPlansJob,
   paymentJob,
   paymentsJob,
   paymentsStuckJob,
