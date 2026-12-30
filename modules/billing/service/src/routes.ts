@@ -23,6 +23,7 @@
 // /v1/ops/billing/provider: the catalog at the providers, and whether they answer (catalog/providers.ts).
 //
 // /v1/ops/billing/checks and /v1/ops/billing/findings: the nightly check (checks/).
+// /v1/ops/billing/margins: what each organization brings and costs in a month (margins.ts).
 //
 // /v1/billing/trial and /v1/ops/billing/accounts/{org}/trial: the free trial (trials.ts).
 //
@@ -62,6 +63,7 @@ import { limitsOf } from './context.ts';
 import { decideGift, giftsPage, giveCredits } from './gifts.ts';
 import { type LedgerPosition, ledgerPage, monthsPage } from './history.ts';
 import { nightlyCheckJob, paymentJob } from './jobs.ts';
+import { margins, unitCostsOf } from './margins.ts';
 import { cancelPlan, changePlan, previewChange } from './payments/changes.ts';
 import { portal } from './payments/customers.ts';
 import { asksRegion, isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
@@ -606,6 +608,12 @@ routes.openapi(opsPromos.listPromoRedemptions, async (c) => {
   const place = { limit: query.limit, after: placeOf(query.cursor) };
   const page = await redemptionsPage(db, now(), c.req.valid('param').id, place);
   return c.json({ items: page.items, next_cursor: nextOf(page) }, 200);
+});
+
+routes.openapi(opsBilling.getMargins, async (c) => {
+  const s = services(c);
+  const { cycle } = c.req.valid('query');
+  return c.json(await margins(s.db, { cycle, costs: unitCostsOf(s), now: s.now() }), 200);
 });
 
 routes.openapi(opsBillingChecks.getBillingChecks, async (c) => {

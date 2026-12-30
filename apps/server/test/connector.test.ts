@@ -704,6 +704,9 @@ describe("the operator's connector", () => {
       expect((await run('get_platform_costs', 'getBillingProvider')).data).toMatchObject({ active: 'stripe' });
       expect((await run('get_platform_costs', 'getBillingChecks')).data).toMatchObject({ last: null, open: 0 });
       expect((await run('run_check', 'runBillingChecks')).data).toMatchObject({ findings: [] });
+      // This server doesn't know what things cost it (BILLING_UNIT_COSTS), and Claude reads that.
+      await refusal(run('get_platform_costs', 'getMargins'), 'unavailable');
+      done.add('getMargins');
       expect((await run('list_customers', 'listOpsBillingOrders', { status: 'review' })).data.items).toEqual([]);
       expect((await run('list_customers', 'listOpsInvoices', { org_id: ORG })).data.items).toEqual([]);
     },

@@ -99,6 +99,7 @@ Every value reaches Railway through the deploy command alone: settings through t
 | `AUTHORIZENET_MODE`, `AUTHORIZENET_CURRENCY` | Optional, with Authorize.net's three keys in the secrets file: `test` (the default) or `live`, and the one currency the account takes (default `CAD`) |
 | `BILLING_TAX_RATES` | Optional, with Authorize.net: the sales tax Voice adds there, in percent for each of the 13 provinces and territories, such as `CA-ON=13,CA-QC=14.975,…`. Empty: none is added |
 | `VOICE_PRODUCT_ORG_IDS` | Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma separated. Empty: no product can open a Voice account |
+| `BILLING_UNIT_COSTS` | Optional: what each unit costs you, in cents of CAD, for each organization's margin (modules/billing/service runbook lists the names). Empty: margins aren't shown |
 
 ### 3. The secrets
 
@@ -416,6 +417,7 @@ Both get the same names. The edge holds each secret and each value `up` sets, an
 | `BILLING_TAX_RATES` | The settings file | The sales tax of each province, for Authorize.net |
 | `AUTHORIZENET_API_LOGIN_ID`, `AUTHORIZENET_TRANSACTION_KEY`, `AUTHORIZENET_SIGNATURE_KEY` | The secrets file | Authorize.net's keys |
 | `VOICE_PRODUCT_ORG_IDS` | The settings file | The products that may open a Voice account |
+| `BILLING_UNIT_COSTS` | The settings file | What each unit costs, for margins |
 
 Every other variable Voice reads ([infra/runbook.md](../../infra/runbook.md), "The app services' variables": the later vendors, storage's fallback, KMS, the probe calls, the OTLP export and the tuning settings) is declared on both, with no value: Voice uses its defaults, the parts they turn on stay off, and an apply never removes one set by hand. The image sets `VOICE_VERSION`.
 

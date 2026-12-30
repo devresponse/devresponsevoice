@@ -652,6 +652,7 @@ const VOICE_FILE_SETTINGS = [
   'AUTHORIZENET_TRANSACTION_KEY',
   'AUTHORIZENET_SIGNATURE_KEY',
   'VOICE_PRODUCT_ORG_IDS',
+  'BILLING_UNIT_COSTS',
 ];
 /** An R2 account ID in the form Cloudflare gives one (32 hexadecimal characters): made up. */
 const R2_ACCOUNT = '0123456789abcdef0123456789abcdef';
