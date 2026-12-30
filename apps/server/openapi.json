@@ -1028,12 +1028,41 @@
       "OpsBillingAccount": {
         "type": "object",
         "properties": {
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "free",
+              "trial",
+              "managed",
+              "active",
+              "past_due",
+              "canceled"
+            ]
+          },
+          "suspended": {
+            "type": "boolean"
+          },
           "plan_key": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Null on Free limits with no plan."
+            "description": "The tier whose terms apply now."
+          },
+          "plan_name": {
+            "type": "string"
+          },
+          "plan_version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
           },
           "price_key": {
             "type": [
@@ -1048,17 +1077,6 @@
             ],
             "exclusiveMinimum": 0
           },
-          "state": {
-            "type": "string",
-            "enum": [
-              "free",
-              "trial",
-              "managed",
-              "active",
-              "past_due",
-              "canceled"
-            ]
-          },
           "currency": {
             "type": "string",
             "pattern": "^[A-Z]{3}$"
@@ -1071,12 +1089,31 @@
             "type": "string",
             "format": "date-time"
           },
+          "month_credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What the month brought."
+          },
+          "used_credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What the month used."
+          },
+          "uncharged_credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What uses cost past the last credit this month."
+          },
+          "credits": {
+            "$ref": "#/components/schemas/CreditBalance"
+          },
           "usage": {
             "type": "object",
             "properties": {
               "included_seconds": {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 0,
+                "description": "The month's credits, as the inbound seconds they pay for."
               },
               "used_seconds": {
                 "type": "integer",
@@ -1101,7 +1138,8 @@
                   "amount_minor",
                   "currency"
                 ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "description": "From before AI credits. Always 0."
               }
             },
             "required": [
@@ -1109,7 +1147,8 @@
               "used_seconds",
               "outbound_seconds",
               "overage_amount"
-            ]
+            ],
+            "description": "From before AI credits."
           },
           "cap": {
             "type": [
@@ -1131,12 +1170,19 @@
               "currency"
             ],
             "additionalProperties": false,
-            "description": "The most overage a cycle may cost; null for no cap."
+            "description": "From before AI credits. Always null."
           },
           "call_limit_seconds": {
             "type": "integer",
             "exclusiveMinimum": 0,
             "description": "The longest one call may last (14.3)."
+          },
+          "trial_ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           },
           "grace_ends_at": {
             "type": [
@@ -1151,11 +1197,6 @@
               "null"
             ],
             "format": "date-time"
-          },
-          "org_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
           },
           "allowances": {
             "type": [
@@ -1196,21 +1237,87 @@
           }
         },
         "required": [
+          "org_id",
+          "org_name",
+          "state",
+          "suspended",
           "plan_key",
+          "plan_name",
+          "plan_version",
           "price_key",
           "price_version",
-          "state",
           "currency",
           "cycle_start",
           "cycle_end",
+          "month_credits",
+          "used_credits",
+          "uncharged_credits",
+          "credits",
           "usage",
           "cap",
           "call_limit_seconds",
+          "trial_ends_at",
           "grace_ends_at",
           "paid_until",
-          "org_id",
           "allowances"
         ]
+      },
+      "CreditBalance": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What new use may take now: what is left, less what is held."
+          },
+          "held": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Set aside for calls, texts and replies that are still running."
+          },
+          "left": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Everything left, of every kind."
+          },
+          "by_kind": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "$ref": "#/components/schemas/CreditKind"
+                },
+                "left": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "kind",
+                "left"
+              ]
+            },
+            "description": "What is left of each kind, in the order it is used."
+          }
+        },
+        "required": [
+          "available",
+          "held",
+          "left",
+          "by_kind"
+        ]
+      },
+      "CreditKind": {
+        "type": "string",
+        "enum": [
+          "trial",
+          "promo",
+          "plan",
+          "pack",
+          "gift"
+        ],
+        "description": "Where credits came from: `plan` is the month's own."
       },
       "ManagedAccountPut": {
         "type": "object",
@@ -5095,8 +5202,16 @@
                     "voice_out_seconds",
                     "transfers",
                     "sms",
+                    "sms_in",
+                    "ai_chat_replies",
+                    "ai_email_replies",
+                    "ai_text_replies",
+                    "instant_answers",
+                    "emails",
+                    "emails_received",
                     "amd"
-                  ]
+                  ],
+                  "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow."
                 },
                 "vendor": {
                   "type": "string"
@@ -6220,8 +6335,16 @@
                     "voice_out_seconds",
                     "transfers",
                     "sms",
+                    "sms_in",
+                    "ai_chat_replies",
+                    "ai_email_replies",
+                    "ai_text_replies",
+                    "instant_answers",
+                    "emails",
+                    "emails_received",
                     "amd"
-                  ]
+                  ],
+                  "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow."
                 },
                 "paid_by": {
                   "type": "string",
@@ -10232,283 +10355,33 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BillingPlan"
+            },
+            "description": "The tiers on offer, the lowest first."
+          },
+          "packs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingPack"
             }
-          }
-        },
-        "required": [
-          "currency",
-          "plans"
-        ],
-        "description": "The plans on offer, with prices in the account's currency only."
-      },
-      "BillingPlan": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string",
-            "minLength": 1
           },
-          "name": {
-            "type": "string",
-            "minLength": 1
-          },
-          "managed": {
-            "type": "boolean"
-          },
-          "allowances": {
+          "extra_number": {
             "type": [
               "object",
               "null"
             ],
             "properties": {
-              "voice_minutes": {
-                "type": "integer",
-                "minimum": 0
+              "id": {
+                "type": "string",
+                "description": "The price and its version, such as `pro-month-cad@1`."
               },
-              "text_segments": {
-                "type": "integer",
-                "minimum": 0
+              "period": {
+                "type": "string",
+                "enum": [
+                  "month",
+                  "year"
+                ]
               },
-              "transfers": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "phone_numbers": {
-                "type": "integer",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "voice_minutes",
-              "text_segments",
-              "transfers",
-              "phone_numbers"
-            ],
-            "additionalProperties": false
-          },
-          "outbound": {
-            "type": "string",
-            "enum": [
-              "off",
-              "callbacks_and_reminders",
-              "all"
-            ]
-          },
-          "call_limit_seconds": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "exclusiveMinimum": 0
-          },
-          "prices": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "key": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "version": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0
-                },
-                "interval": {
-                  "type": "string",
-                  "enum": [
-                    "month",
-                    "year"
-                  ]
-                },
-                "currency": {
-                  "type": "string",
-                  "pattern": "^[A-Z]{3}$"
-                },
-                "amount_minor": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "overage": {
-                  "type": [
-                    "object",
-                    "null"
-                  ],
-                  "properties": {
-                    "per_minute": {
-                      "type": "object",
-                      "properties": {
-                        "amount_minor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$"
-                        }
-                      },
-                      "required": [
-                        "amount_minor",
-                        "currency"
-                      ],
-                      "additionalProperties": false
-                    },
-                    "per_text_segment": {
-                      "type": "object",
-                      "properties": {
-                        "amount_minor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$"
-                        }
-                      },
-                      "required": [
-                        "amount_minor",
-                        "currency"
-                      ],
-                      "additionalProperties": false
-                    },
-                    "per_transfer": {
-                      "type": "object",
-                      "properties": {
-                        "amount_minor": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "currency": {
-                          "type": "string",
-                          "pattern": "^[A-Z]{3}$"
-                        }
-                      },
-                      "required": [
-                        "amount_minor",
-                        "currency"
-                      ],
-                      "additionalProperties": false
-                    }
-                  },
-                  "required": [
-                    "per_minute",
-                    "per_text_segment",
-                    "per_transfer"
-                  ],
-                  "additionalProperties": false
-                },
-                "extras": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "key": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "version": {
-                        "type": "integer",
-                        "exclusiveMinimum": 0
-                      }
-                    },
-                    "required": [
-                      "key",
-                      "version"
-                    ],
-                    "additionalProperties": false
-                  }
-                },
-                "retired": {
-                  "type": "boolean"
-                }
-              },
-              "required": [
-                "key",
-                "version",
-                "interval",
-                "currency",
-                "amount_minor",
-                "overage",
-                "extras",
-                "retired"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "key",
-          "name",
-          "managed",
-          "allowances",
-          "outbound",
-          "call_limit_seconds",
-          "prices"
-        ],
-        "additionalProperties": false
-      },
-      "BillingAccount": {
-        "type": "object",
-        "properties": {
-          "plan_key": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Null on Free limits with no plan."
-          },
-          "price_key": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "price_version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "exclusiveMinimum": 0
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "free",
-              "trial",
-              "managed",
-              "active",
-              "past_due",
-              "canceled"
-            ]
-          },
-          "currency": {
-            "type": "string",
-            "pattern": "^[A-Z]{3}$"
-          },
-          "cycle_start": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "cycle_end": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "usage": {
-            "type": "object",
-            "properties": {
-              "included_seconds": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "used_seconds": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "outbound_seconds": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "overage_amount": {
+              "amount": {
                 "type": "object",
                 "properties": {
                   "amount_minor": {
@@ -10527,159 +10400,174 @@
               }
             },
             "required": [
-              "included_seconds",
-              "used_seconds",
-              "outbound_seconds",
-              "overage_amount"
-            ]
+              "id",
+              "period",
+              "amount"
+            ],
+            "description": "What one more phone number costs."
           },
-          "cap": {
+          "rates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditRate"
+            },
+            "description": "What each kind of use costs now."
+          },
+          "trial": {
+            "type": "object",
+            "properties": {
+              "plan_key": {
+                "type": "string"
+              },
+              "credits": {
+                "type": "number",
+                "minimum": 0
+              },
+              "days": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "plan_key",
+              "credits",
+              "days"
+            ]
+          }
+        },
+        "required": [
+          "currency",
+          "plans",
+          "packs",
+          "extra_number",
+          "rates",
+          "trial"
+        ],
+        "description": "The tiers and packs on offer, with prices in the account's currency."
+      },
+      "BillingPlan": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Such as `free`, `starter`, `pro` or `enterprise`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "agreed": {
+            "type": "boolean",
+            "description": "Set up by DevResponse for one organization; not bought on the page."
+          },
+          "current": {
+            "type": "boolean",
+            "description": "The tier this organization has now."
+          },
+          "credits": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "AI credits each month; null when they are agreed."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "texts",
+                "email",
+                "contacts",
+                "webhooks",
+                "outbound",
+                "campaigns",
+                "own_keys"
+              ]
+            }
+          },
+          "limits": {
             "type": [
               "object",
               "null"
             ],
             "properties": {
-              "amount_minor": {
+              "agents": {
                 "type": "integer",
                 "minimum": 0
               },
-              "currency": {
-                "type": "string",
-                "pattern": "^[A-Z]{3}$"
+              "knowledge_mb": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "phone_numbers": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Phone numbers the price includes."
+              },
+              "directory_posts": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages posted on AlloPages each month. AlloPages counts them."
               }
             },
             "required": [
-              "amount_minor",
-              "currency"
+              "agents",
+              "knowledge_mb",
+              "phone_numbers",
+              "directory_posts"
             ],
-            "additionalProperties": false,
-            "description": "The most overage a cycle may cost; null for no cap."
+            "description": "Null when they are agreed."
           },
           "call_limit_seconds": {
             "type": "integer",
             "exclusiveMinimum": 0,
-            "description": "The longest one call may last (14.3)."
+            "description": "The longest one call may last."
           },
-          "grace_ends_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "paid_until": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
+          "prices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingPrice"
+            },
+            "description": "Empty for the free tier and an agreed one."
           }
         },
         "required": [
-          "plan_key",
-          "price_key",
-          "price_version",
-          "state",
-          "currency",
-          "cycle_start",
-          "cycle_end",
-          "usage",
-          "cap",
+          "key",
+          "name",
+          "version",
+          "agreed",
+          "current",
+          "credits",
+          "features",
+          "limits",
           "call_limit_seconds",
-          "grace_ends_at",
-          "paid_until"
+          "prices"
         ]
       },
-      "CheckoutResult": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "result": {
-                "type": "string",
-                "enum": [
-                  "redirect"
-                ]
-              },
-              "url": {
-                "type": "string",
-                "format": "uri",
-                "description": "The provider's checkout page."
-              }
-            },
-            "required": [
-              "result",
-              "url"
+      "BillingPrice": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The price and its version, such as `pro-month-cad@1`."
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "month",
+              "year"
             ]
           },
-          {
+          "amount": {
             "type": "object",
-            "properties": {
-              "result": {
-                "type": "string",
-                "enum": [
-                  "changed"
-                ]
-              },
-              "account": {
-                "$ref": "#/components/schemas/BillingAccount"
-              }
-            },
-            "required": [
-              "result",
-              "account"
-            ]
-          }
-        ]
-      },
-      "Checkout": {
-        "type": "object",
-        "properties": {
-          "price_key": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "discount_code": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "return_url": {
-            "type": "string",
-            "format": "uri",
-            "description": "Where the provider's page sends the person back to."
-          }
-        },
-        "required": [
-          "price_key"
-        ]
-      },
-      "ChangePlan": {
-        "type": "object",
-        "properties": {
-          "price_key": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          }
-        },
-        "required": [
-          "price_key"
-        ]
-      },
-      "BillingCapPut": {
-        "type": "object",
-        "properties": {
-          "cap": {
-            "type": [
-              "object",
-              "null"
-            ],
             "properties": {
               "amount_minor": {
-                "type": "integer",
-                "minimum": 0
+                "type": "integer"
               },
               "currency": {
                 "type": "string",
@@ -10694,7 +10582,775 @@
           }
         },
         "required": [
-          "cap"
+          "id",
+          "period",
+          "amount"
+        ],
+        "description": "What is paid every month or every year, before sales tax."
+      },
+      "BillingPack": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "credits": {
+            "type": "number",
+            "minimum": 0
+          },
+          "amount": {
+            "type": "object",
+            "properties": {
+              "amount_minor": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "credits",
+          "amount"
+        ],
+        "description": "Credits bought once. They never end while the account is open."
+      },
+      "CreditRate": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "voice_in",
+              "voice_out",
+              "voice_own_keys",
+              "transfer",
+              "text_sent",
+              "text_received",
+              "ai_chat_reply",
+              "ai_email_reply",
+              "ai_text_reply"
+            ]
+          },
+          "credits": {
+            "type": "number",
+            "minimum": 0
+          },
+          "per": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "second",
+              "transfer",
+              "segment",
+              "reply"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "credits",
+          "per",
+          "unit"
+        ],
+        "description": "What one kind of use costs: `credits` for every `per` units."
+      },
+      "BillingAccount": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "free",
+              "trial",
+              "managed",
+              "active",
+              "past_due",
+              "canceled"
+            ]
+          },
+          "suspended": {
+            "type": "boolean",
+            "description": "The organization is suspended: nothing may use credits."
+          },
+          "plan": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "key",
+              "name",
+              "version"
+            ],
+            "description": "The tier whose terms apply now."
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "month_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "month_end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the month's unused credits end and the next month's come."
+          },
+          "month_credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What the month brought: the tier's credits, or the trial's."
+          },
+          "credits": {
+            "$ref": "#/components/schemas/CreditBalance"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/BillingMonthUsage"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "texts",
+                "email",
+                "contacts",
+                "webhooks",
+                "outbound",
+                "campaigns",
+                "own_keys"
+              ]
+            }
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "agents": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "knowledge_mb": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "phone_numbers": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Phone numbers the price includes."
+              },
+              "directory_posts": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages posted on AlloPages each month. AlloPages counts them."
+              }
+            },
+            "required": [
+              "agents",
+              "knowledge_mb",
+              "phone_numbers",
+              "directory_posts"
+            ],
+            "description": "Null on an agreed tier."
+          },
+          "call_limit_seconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "The longest one call may last."
+          },
+          "trial_ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "grace_ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "A payment failed: the tier is kept until then, and outbound calls pause at once."
+          },
+          "paid_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Canceled: the tier is kept until then."
+          }
+        },
+        "required": [
+          "state",
+          "suspended",
+          "plan",
+          "currency",
+          "month_start",
+          "month_end",
+          "month_credits",
+          "credits",
+          "usage",
+          "features",
+          "limits",
+          "call_limit_seconds",
+          "trial_ends_at",
+          "grace_ends_at",
+          "paid_until"
+        ]
+      },
+      "BillingMonthUsage": {
+        "type": "object",
+        "properties": {
+          "credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "The credits the month used, of every kind."
+          },
+          "uncharged_credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What uses cost past the last credit. Nobody pays it: a call is never cut off for it."
+          },
+          "call_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "own_key_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Of all call seconds, those on the organization's own vendor keys."
+          },
+          "outbound_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Of all call seconds, those of outbound calls."
+          },
+          "transfers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "texts_sent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Text segments sent."
+          },
+          "texts_received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Text segments received."
+          },
+          "ai_chat_replies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ai_email_replies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ai_text_replies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "instant_answers": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Chat answers given without AI. Free."
+          },
+          "emails_sent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Mails people sent. Free."
+          },
+          "emails_received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Free."
+          }
+        },
+        "required": [
+          "credits",
+          "uncharged_credits",
+          "call_seconds",
+          "own_key_seconds",
+          "outbound_seconds",
+          "transfers",
+          "texts_sent",
+          "texts_received",
+          "ai_chat_replies",
+          "ai_email_replies",
+          "ai_text_replies",
+          "instant_answers",
+          "emails_sent",
+          "emails_received"
+        ]
+      },
+      "BillingCredits": {
+        "type": "object",
+        "properties": {
+          "balance": {
+            "$ref": "#/components/schemas/CreditBalance"
+          },
+          "lots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditLot"
+            },
+            "description": "The credits not used up or ended, in the order they are used: those that end first, first."
+          }
+        },
+        "required": [
+          "balance",
+          "lots"
+        ]
+      },
+      "CreditLot": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CreditKind"
+          },
+          "granted": {
+            "type": "number",
+            "minimum": 0
+          },
+          "left": {
+            "type": "number",
+            "minimum": 0
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null: never, while the account is open."
+          },
+          "frozen": {
+            "type": "boolean",
+            "description": "Their payment is disputed: kept, and not usable for now."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "granted",
+          "left",
+          "starts_at",
+          "ends_at",
+          "frozen",
+          "note"
+        ],
+        "description": "Credits that came together, with one end."
+      },
+      "Entitlements": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/BillingPlanRef"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "free",
+              "trial",
+              "managed",
+              "active",
+              "past_due",
+              "canceled"
+            ]
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "feature": {
+                  "type": "string",
+                  "enum": [
+                    "texts",
+                    "email",
+                    "contacts",
+                    "webhooks",
+                    "outbound",
+                    "campaigns",
+                    "own_keys"
+                  ]
+                },
+                "included": {
+                  "type": "boolean"
+                },
+                "plan": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "name"
+                  ],
+                  "description": "The lowest tier on offer that has the feature."
+                }
+              },
+              "required": [
+                "feature",
+                "included",
+                "plan"
+              ]
+            }
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "agents": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "knowledge_mb": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "phone_numbers": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Phone numbers the price includes."
+              },
+              "directory_posts": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages posted on AlloPages each month. AlloPages counts them."
+              }
+            },
+            "required": [
+              "agents",
+              "knowledge_mb",
+              "phone_numbers",
+              "directory_posts"
+            ],
+            "description": "Null on an agreed tier: no limit."
+          },
+          "call_limit_seconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "credits_left": {
+            "type": "boolean",
+            "description": "Whether any AI credits are available now."
+          }
+        },
+        "required": [
+          "plan",
+          "state",
+          "suspended",
+          "features",
+          "limits",
+          "call_limit_seconds",
+          "credits_left"
+        ],
+        "description": "What the organization may use now. The features are texts, email, contacts, webhooks, outbound, campaigns, own_keys; the list may grow. A person needs their own permission besides."
+      },
+      "BillingPlanRef": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "version"
+        ]
+      },
+      "CheckoutResult": {
+        "type": "object",
+        "properties": {
+          "order": {
+            "$ref": "#/components/schemas/BillingOrder"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "The provider's page where the person pays; null when nothing is left to pay there."
+          }
+        },
+        "required": [
+          "order",
+          "url"
+        ]
+      },
+      "BillingOrder": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "upgrade",
+              "pack",
+              "top_up",
+              "extra_number"
+            ]
+          },
+          "item": {
+            "type": "string",
+            "description": "What it buys, as in `Checkout`."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "paid",
+              "failed",
+              "expired",
+              "canceled"
+            ],
+            "description": "`open` until the provider confirms the payment. Coming back from its page changes nothing by itself."
+          },
+          "amount": {
+            "type": "object",
+            "properties": {
+              "amount_minor": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "Before sales tax, after any promo code."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "item",
+          "status",
+          "amount",
+          "created_at",
+          "completed_at"
+        ],
+        "description": "One purchase, from the click to the payment."
+      },
+      "Checkout": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it."
+          },
+          "promo_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "return_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Where the provider's page sends the person back to."
+          }
+        },
+        "required": [
+          "item"
+        ]
+      },
+      "ChangePlanResult": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/BillingAccount"
+          },
+          "order": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "plan",
+                  "upgrade",
+                  "pack",
+                  "top_up",
+                  "extra_number"
+                ]
+              },
+              "item": {
+                "type": "string",
+                "description": "What it buys, as in `Checkout`."
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "paid",
+                  "failed",
+                  "expired",
+                  "canceled"
+                ],
+                "description": "`open` until the provider confirms the payment. Coming back from its page changes nothing by itself."
+              },
+              "amount": {
+                "type": "object",
+                "properties": {
+                  "amount_minor": {
+                    "type": "integer"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "amount_minor",
+                  "currency"
+                ],
+                "additionalProperties": false,
+                "description": "Before sales tax, after any promo code."
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "completed_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "item",
+              "status",
+              "amount",
+              "created_at",
+              "completed_at"
+            ],
+            "description": "What an upgrade charges now; null for a later change."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Set when the card's bank asks the person to confirm the payment."
+          }
+        },
+        "required": [
+          "account",
+          "order",
+          "url"
+        ]
+      },
+      "ChangePlan": {
+        "type": "object",
+        "properties": {
+          "price": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "The `id` of a tier's price, as `/v1/billing/plans` lists it."
+          }
+        },
+        "required": [
+          "price"
         ]
       },
       "BillingPortal": {
@@ -10734,66 +11390,28 @@
       "BillingCycle": {
         "type": "object",
         "properties": {
-          "cycle_start": {
+          "month_start": {
             "type": "string",
             "format": "date-time"
           },
-          "cycle_end": {
+          "month_end": {
             "type": "string",
             "format": "date-time"
           },
-          "included_seconds": {
-            "type": "integer",
-            "minimum": 0
+          "month_credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What the month brought."
           },
-          "used_seconds": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "outbound_seconds": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "own_key_seconds": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "text_segments": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "transfers": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "overage_amount": {
-            "type": "object",
-            "properties": {
-              "amount_minor": {
-                "type": "integer"
-              },
-              "currency": {
-                "type": "string",
-                "pattern": "^[A-Z]{3}$"
-              }
-            },
-            "required": [
-              "amount_minor",
-              "currency"
-            ],
-            "additionalProperties": false
+          "usage": {
+            "$ref": "#/components/schemas/BillingMonthUsage"
           }
         },
         "required": [
-          "cycle_start",
-          "cycle_end",
-          "included_seconds",
-          "used_seconds",
-          "outbound_seconds",
-          "own_key_seconds",
-          "text_segments",
-          "transfers",
-          "overage_amount"
+          "month_start",
+          "month_end",
+          "month_credits",
+          "usage"
         ]
       },
       "InvoicePage": {
@@ -10922,77 +11540,139 @@
             "minLength": 1,
             "maxLength": 128
           },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "overage_minutes",
-              "own_key_minutes",
-              "text_segments",
-              "transfers",
-              "extra_numbers"
-            ]
-          },
-          "quantity": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "unit_price": {
-            "type": "object",
-            "properties": {
-              "amount_minor": {
-                "type": "integer"
-              },
-              "currency": {
-                "type": "string",
-                "pattern": "^[A-Z]{3}$"
-              }
-            },
-            "required": [
-              "amount_minor",
-              "currency"
-            ],
-            "additionalProperties": false
-          },
-          "amount": {
-            "type": "object",
-            "properties": {
-              "amount_minor": {
-                "type": "integer"
-              },
-              "currency": {
-                "type": "string",
-                "pattern": "^[A-Z]{3}$"
-              }
-            },
-            "required": [
-              "amount_minor",
-              "currency"
-            ],
-            "additionalProperties": false
-          },
-          "call_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The call the line comes from (BL-9)."
-          },
           "at": {
             "type": "string",
             "format": "date-time"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "use",
+              "grant",
+              "end",
+              "refund",
+              "correction"
+            ],
+            "description": "`use`: a call, text, reply or mail, or its correction. `grant`: credits that came. `end`: unused credits that ended. `refund`: credits whose payment went back. `correction`: a change an operator made."
+          },
+          "credits": {
+            "type": "number",
+            "description": "What the line changed: below 0 for credits used or gone."
+          },
+          "use": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "voice_in_seconds",
+                  "voice_out_seconds",
+                  "transfers",
+                  "sms",
+                  "sms_in",
+                  "ai_chat_replies",
+                  "ai_email_replies",
+                  "ai_text_replies",
+                  "instant_answers",
+                  "emails",
+                  "emails_received",
+                  "amd"
+                ],
+                "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow."
+              },
+              "quantity": {
+                "type": "integer",
+                "description": "In the unit of its kind. Below 0 on a correction that counts fewer."
+              },
+              "source": {
+                "type": "object",
+                "properties": {
+                  "module": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "module",
+                  "id"
+                ],
+                "description": "What it was: a call (`calls`), a text (`sms`), a chat message (`chat`) or a mail (`email`)."
+              },
+              "free": {
+                "$ref": "#/components/schemas/FreeReason"
+              },
+              "uncharged_credits": {
+                "type": "number",
+                "description": "What it cost past the last credit. Nobody pays it."
+              }
+            },
+            "required": [
+              "kind",
+              "quantity",
+              "source",
+              "free",
+              "uncharged_credits"
+            ],
+            "description": "Set on a `use`."
+          },
+          "lot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "kind": {
+                "$ref": "#/components/schemas/CreditKind"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "note"
+            ],
+            "description": "The credits that came or went; null on a `use`, which may take from several."
           }
         },
         "required": [
           "id",
-          "kind",
-          "quantity",
-          "unit_price",
-          "amount",
-          "call_id",
-          "at"
+          "at",
+          "type",
+          "credits",
+          "use",
+          "lot"
         ]
+      },
+      "FreeReason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "own_account",
+          "rejected",
+          "unanswered",
+          "under_10_seconds",
+          "verification_code",
+          "not_priced",
+          null
+        ],
+        "description": "Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, or a kind of use that has no price."
       },
       "Drill": {
         "type": "object",
@@ -11144,22 +11824,22 @@
           "catalog": {
             "$ref": "#/components/schemas/Catalog"
           },
+          "file_hash": {
+            "type": "string"
+          },
           "last_run": {
             "$ref": "#/components/schemas/BillingRun"
           }
         },
         "required": [
           "catalog",
+          "file_hash",
           "last_run"
         ]
       },
       "Catalog": {
         "type": "object",
         "properties": {
-          "version": {
-            "type": "integer",
-            "exclusiveMinimum": 0
-          },
           "plans": {
             "type": "array",
             "items": {
@@ -11167,226 +11847,167 @@
               "properties": {
                 "key": {
                   "type": "string",
-                  "minLength": 1
+                  "pattern": "^[a-z][a-z0-9-]*$"
                 },
                 "name": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "maxLength": 60
                 },
-                "managed": {
+                "agreed": {
                   "type": "boolean"
                 },
-                "allowances": {
-                  "type": [
-                    "object",
-                    "null"
-                  ],
-                  "properties": {
-                    "voice_minutes": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "text_segments": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "transfers": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "phone_numbers": {
-                      "type": "integer",
-                      "minimum": 0
-                    }
-                  },
-                  "required": [
-                    "voice_minutes",
-                    "text_segments",
-                    "transfers",
-                    "phone_numbers"
-                  ],
-                  "additionalProperties": false
-                },
-                "outbound": {
-                  "type": "string",
-                  "enum": [
-                    "off",
-                    "callbacks_and_reminders",
-                    "all"
-                  ]
-                },
-                "call_limit_seconds": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "exclusiveMinimum": 0
-                },
-                "prices": {
+                "versions": {
                   "type": "array",
                   "items": {
                     "type": "object",
                     "properties": {
-                      "key": {
-                        "type": "string",
-                        "minLength": 1
-                      },
                       "version": {
                         "type": "integer",
                         "exclusiveMinimum": 0
                       },
-                      "interval": {
-                        "type": "string",
-                        "enum": [
-                          "month",
-                          "year"
-                        ]
+                      "on_sale": {
+                        "type": "boolean"
                       },
-                      "currency": {
-                        "type": "string",
-                        "pattern": "^[A-Z]{3}$"
-                      },
-                      "amount_minor": {
-                        "type": "integer",
+                      "credits": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
                         "minimum": 0
                       },
-                      "overage": {
+                      "features": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "texts",
+                            "email",
+                            "contacts",
+                            "webhooks",
+                            "outbound",
+                            "campaigns",
+                            "own_keys"
+                          ]
+                        }
+                      },
+                      "limits": {
                         "type": [
                           "object",
                           "null"
                         ],
                         "properties": {
-                          "per_minute": {
-                            "type": "object",
-                            "properties": {
-                              "amount_minor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "currency": {
-                                "type": "string",
-                                "pattern": "^[A-Z]{3}$"
-                              }
-                            },
-                            "required": [
-                              "amount_minor",
-                              "currency"
-                            ],
-                            "additionalProperties": false
+                          "agents": {
+                            "type": "integer",
+                            "minimum": 0
                           },
-                          "per_text_segment": {
-                            "type": "object",
-                            "properties": {
-                              "amount_minor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "currency": {
-                                "type": "string",
-                                "pattern": "^[A-Z]{3}$"
-                              }
-                            },
-                            "required": [
-                              "amount_minor",
-                              "currency"
-                            ],
-                            "additionalProperties": false
+                          "knowledge_mb": {
+                            "type": "integer",
+                            "minimum": 0
                           },
-                          "per_transfer": {
-                            "type": "object",
-                            "properties": {
-                              "amount_minor": {
-                                "type": "integer",
-                                "minimum": 0
-                              },
-                              "currency": {
-                                "type": "string",
-                                "pattern": "^[A-Z]{3}$"
-                              }
-                            },
-                            "required": [
-                              "amount_minor",
-                              "currency"
-                            ],
-                            "additionalProperties": false
+                          "phone_numbers": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "directory_posts": {
+                            "type": "integer",
+                            "minimum": 0
                           }
                         },
                         "required": [
-                          "per_minute",
-                          "per_text_segment",
-                          "per_transfer"
+                          "agents",
+                          "knowledge_mb",
+                          "phone_numbers",
+                          "directory_posts"
                         ],
                         "additionalProperties": false
                       },
-                      "extras": {
+                      "call_limit_seconds": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0
+                      },
+                      "prices": {
                         "type": "array",
                         "items": {
                           "type": "object",
                           "properties": {
                             "key": {
                               "type": "string",
-                              "minLength": 1
+                              "pattern": "^[a-z][a-z0-9-]*$"
                             },
                             "version": {
                               "type": "integer",
                               "exclusiveMinimum": 0
+                            },
+                            "period": {
+                              "type": "string",
+                              "enum": [
+                                "month",
+                                "year"
+                              ]
+                            },
+                            "currency": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{3}$"
+                            },
+                            "amount_minor": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0
+                            },
+                            "on_sale": {
+                              "type": "boolean"
                             }
                           },
                           "required": [
                             "key",
-                            "version"
+                            "version",
+                            "period",
+                            "currency",
+                            "amount_minor",
+                            "on_sale"
                           ],
                           "additionalProperties": false
                         }
-                      },
-                      "retired": {
-                        "type": "boolean"
                       }
                     },
                     "required": [
-                      "key",
                       "version",
-                      "interval",
-                      "currency",
-                      "amount_minor",
-                      "overage",
-                      "extras",
-                      "retired"
+                      "on_sale",
+                      "credits",
+                      "features",
+                      "limits",
+                      "call_limit_seconds",
+                      "prices"
                     ],
                     "additionalProperties": false
-                  }
+                  },
+                  "minItems": 1
                 }
               },
               "required": [
                 "key",
                 "name",
-                "managed",
-                "allowances",
-                "outbound",
-                "call_limit_seconds",
-                "prices"
+                "agreed",
+                "versions"
               ],
               "additionalProperties": false
             },
             "minItems": 1
           },
-          "extras": {
+          "packs": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
                 "key": {
                   "type": "string",
-                  "minLength": 1
-                },
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "extra_phone_number_monthly",
-                    "own_key_minute"
-                  ]
+                  "pattern": "^[a-z][a-z0-9-]*$"
                 },
                 "version": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                "credits": {
                   "type": "integer",
                   "exclusiveMinimum": 0
                 },
@@ -11396,30 +12017,289 @@
                 },
                 "amount_minor": {
                   "type": "integer",
-                  "minimum": 0
+                  "exclusiveMinimum": 0
                 },
-                "retired": {
+                "on_sale": {
                   "type": "boolean"
                 }
               },
               "required": [
                 "key",
-                "kind",
                 "version",
+                "credits",
                 "currency",
                 "amount_minor",
-                "retired"
+                "on_sale"
               ],
               "additionalProperties": false
             }
+          },
+          "extra_numbers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]*$"
+                },
+                "version": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                "period": {
+                  "type": "string",
+                  "enum": [
+                    "month",
+                    "year"
+                  ]
+                },
+                "currency": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{3}$"
+                },
+                "amount_minor": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                "on_sale": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "version",
+                "period",
+                "currency",
+                "amount_minor",
+                "on_sale"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "rates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                "events": {
+                  "type": "object",
+                  "properties": {
+                    "voice_in": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "voice_out": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "voice_own_keys": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "transfer": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "text_sent": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "text_received": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "ai_chat_reply": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "ai_email_reply": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "ai_text_reply": {
+                      "type": "object",
+                      "properties": {
+                        "milli": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "per": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "milli",
+                        "per"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              },
+              "required": [
+                "version",
+                "events"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "trial": {
+            "type": "object",
+            "properties": {
+              "plan": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "credits": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "days": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              "number_kept_days": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "plan",
+              "credits",
+              "days",
+              "number_kept_days"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
-          "version",
           "plans",
-          "extras"
+          "packs",
+          "extra_numbers",
+          "rates",
+          "trial"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "This release's catalog file."
       },
       "BillingRun": {
         "type": [
@@ -11503,25 +12383,136 @@
           "next_cursor"
         ]
       },
-      "Credit": {
+      "CreditGift": {
         "type": "object",
         "properties": {
-          "seconds": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "credits": {
+            "type": "number",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          },
+          "ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CreditGiftStatus"
+          },
+          "requested_by": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The operator's kit user ID."
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The second operator; null while it waits, or when none was needed."
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "org_name",
+          "credits",
+          "reason",
+          "ends_at",
+          "status",
+          "requested_by",
+          "decided_by",
+          "decided_at",
+          "created_at"
+        ]
+      },
+      "CreditGiftStatus": {
+        "type": "string",
+        "enum": [
+          "given",
+          "waiting",
+          "declined"
+        ],
+        "description": "`waiting`: for another operator to approve or decline it."
+      },
+      "CreditGiftPost": {
+        "type": "object",
+        "properties": {
+          "credits": {
             "type": "integer",
             "exclusiveMinimum": 0,
-            "maximum": 10000000
+            "maximum": 1000000
           },
           "reason": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 500
+            "maxLength": 500,
+            "description": "Shown to the organization in its credits' history."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When unused ones end; never when left out."
           }
         },
         "required": [
-          "seconds",
+          "credits",
           "reason"
         ],
-        "description": "Extra seconds for this cycle."
+        "description": "AI credits given to one organization, usable at once."
+      },
+      "CreditGiftPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditGift"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ]
       },
       "Margins": {
         "type": "object",
@@ -37039,7 +38030,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "The plans on offer, in the account's currency",
+        "summary": "The tiers and packs on offer, in the account's currency, and what each use costs",
         "security": [
           {
             "kitToken": []
@@ -37079,7 +38070,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The plans.",
+            "description": "The tiers.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37147,7 +38138,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "Plan, state, cycle, usage, cap and currency",
+        "summary": "The tier, the AI credits left, and this month's use",
         "security": [
           {
             "kitToken": []
@@ -37249,13 +38240,225 @@
         }
       }
     },
+    "/v1/billing/credits": {
+      "get": {
+        "operationId": "getBillingCredits",
+        "tags": [
+          "Billing"
+        ],
+        "summary": "The AI credits left, by where they came from and when they end",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "billing.account",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.billing.read",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The credits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingCredits"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/billing/entitlements": {
+      "get": {
+        "operationId": "getEntitlements",
+        "tags": [
+          "Billing"
+        ],
+        "summary": "What the organization may use now, and the tier each locked feature needs",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "billing.entitlements",
+          "rule": {
+            "kind": "token"
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The features and limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Entitlements"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/billing/checkout": {
       "post": {
         "operationId": "checkout",
         "tags": [
           "Billing"
         ],
-        "summary": "Buy a plan: the provider's page, or the change made at once",
+        "summary": "Buy a tier or a pack of credits: answers the provider's page to pay on",
         "security": [
           {
             "kitToken": []
@@ -37299,7 +38502,7 @@
         },
         "responses": {
           "200": {
-            "description": "Where to go next.",
+            "description": "The order, and where to pay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37377,7 +38580,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "Move to another plan",
+        "summary": "Move to another tier: a higher one at once, a lower one when the paid period ends",
         "security": [
           {
             "kitToken": []
@@ -37421,11 +38624,11 @@
         },
         "responses": {
           "200": {
-            "description": "The account, or the provider's page.",
+            "description": "The account, and what is charged now.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CheckoutResult"
+                  "$ref": "#/components/schemas/ChangePlanResult"
                 }
               }
             }
@@ -37499,7 +38702,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "Cancel the plan at the end of the paid period",
+        "summary": "Cancel the tier at the end of the paid period",
         "security": [
           {
             "kitToken": []
@@ -37564,103 +38767,6 @@
           },
           "409": {
             "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/billing/cap": {
-      "put": {
-        "operationId": "putBillingCap",
-        "tags": [
-          "Billing"
-        ],
-        "summary": "Set or remove the overage cap",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "billing.cap",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.billing.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": null
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BillingCapPut"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The account.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BillingAccount"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -37820,7 +38926,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "Usage per cycle, newest first",
+        "summary": "Credits and use per billing month, newest first",
         "security": [
           {
             "kitToken": []
@@ -37883,7 +38989,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A page of cycles.",
+            "description": "A page of months.",
             "content": {
               "application/json": {
                 "schema": {
@@ -38082,7 +39188,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "A cycle's ledger lines, back to the calls",
+        "summary": "The history of the credits, newest first: every use, and the credits that came and went",
         "security": [
           {
             "kitToken": []
@@ -38133,12 +39239,26 @@
           {
             "schema": {
               "type": "string",
-              "format": "date",
-              "description": "The cycle's first day; the current cycle when left out."
+              "format": "date-time",
+              "description": "One month, by the `month_start` its account or cycle shows; every month's when left out."
             },
             "required": false,
-            "description": "The cycle's first day; the current cycle when left out.",
-            "name": "cycle",
+            "description": "One month, by the `month_start` its account or cycle shows; every month's when left out.",
+            "name": "month_start",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "use",
+                "credits"
+              ],
+              "description": "Only the uses, or only the credits that came and went."
+            },
+            "required": false,
+            "description": "Only the uses, or only the credits that came and went.",
+            "name": "type",
             "in": "query"
           },
           {
@@ -39343,13 +40463,114 @@
         }
       }
     },
+    "/v1/ops/billing/accounts/{org}": {
+      "get": {
+        "operationId": "getOpsBillingAccount",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "One organization's billing account",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.accounts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "org",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsBillingAccount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/ops/billing/accounts/{org}/credits": {
       "post": {
         "operationId": "addCredits",
         "tags": [
           "Operator billing"
         ],
-        "summary": "Give extra seconds for this cycle, with a reason",
+        "summary": "Give an organization AI credits, with a reason",
+        "description": "One operator gives an organization up to 5,000 credits in 30 days alone. A gift past that waits (`waiting`) until another operator approves it.",
         "security": [
           {
             "kitToken": []
@@ -39397,18 +40618,418 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Credit"
+                "$ref": "#/components/schemas/CreditGiftPost"
               }
             }
           }
         },
         "responses": {
-          "200": {
-            "description": "The account.",
+          "201": {
+            "description": "The gift: given, or waiting for another operator.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OpsBillingAccount"
+                  "$ref": "#/components/schemas/CreditGift"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/gifts": {
+      "get": {
+        "operationId": "listCreditGifts",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Credits operators gave or asked to give, newest first",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.accounts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The `next_cursor` of the page before; leave out for the first page."
+            },
+            "required": false,
+            "description": "The `next_cursor` of the page before; leave out for the first page.",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "description": "At most this many items (1 to 200)."
+            },
+            "required": false,
+            "description": "At most this many items (1 to 200).",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/CreditGiftStatus"
+            },
+            "required": false,
+            "description": "`waiting`: for another operator to approve or decline it.",
+            "name": "status",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "One organization's."
+            },
+            "required": false,
+            "description": "One organization's.",
+            "name": "org_id",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of gifts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditGiftPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/accounts/{org}/credits/{id}/approve": {
+      "post": {
+        "operationId": "approveCreditGift",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Approve a gift another operator asked for: its credits are usable at once",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.accounts",
+          "rule": {
+            "kind": "all",
+            "permissions": [
+              "voice.ops.manage",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "org",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The gift, given.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditGift"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/accounts/{org}/credits/{id}/decline": {
+      "post": {
+        "operationId": "declineCreditGift",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Decline a gift that waits",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.accounts",
+          "rule": {
+            "kind": "all",
+            "permissions": [
+              "voice.ops.manage",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "org",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The gift, declined.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditGift"
                 }
               }
             }
