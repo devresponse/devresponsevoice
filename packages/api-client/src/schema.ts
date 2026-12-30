@@ -4023,6 +4023,8 @@ export type components = {
             tax_region: string | null;
             /** @description Whether a checkout needs `region`: the payment provider adds no sales tax, and nobody has said it. */
             tax_region_needed: boolean;
+            /** @description The organization's time zone (IANA), which its emails' dates use. */
+            time_zone: string;
             trial: components["schemas"]["TrialOffer"];
             /** Format: date-time */
             trial_ends_at: string | null;
@@ -5905,10 +5907,10 @@ export type components = {
             note: string;
         };
         /**
-         * @description Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, or a kind of use that has no price.
+         * @description Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, an AI reply that broke off, or a kind of use that has no price.
          * @enum {string|null}
          */
-        FreeReason: "own_account" | "rejected" | "unanswered" | "under_10_seconds" | "verification_code" | "not_priced" | null;
+        FreeReason: "own_account" | "rejected" | "unanswered" | "under_10_seconds" | "verification_code" | "broken_off" | "not_priced" | null;
         Greeting: {
             /** @description Spoken after the platform's fixed notice (IN-1). */
             text: string | null;
@@ -6396,7 +6398,7 @@ export type components = {
             call_limit_seconds?: number;
         };
         ManagedAllowances: {
-            /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+            /** @description AI credits a month. Left out, what the minutes, texts and transfers cost. */
             ai_credits?: number;
             phone_numbers: number;
             text_segments: number;
@@ -6528,7 +6530,7 @@ export type components = {
         OpsBillingAccount: {
             /** @description Set on a managed account; null otherwise. */
             allowances: {
-                /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+                /** @description AI credits a month. Left out, what the minutes, texts and transfers cost. */
                 ai_credits?: number;
                 phone_numbers: number;
                 text_segments: number;
@@ -6550,6 +6552,8 @@ export type components = {
             cycle_start: string;
             /** Format: date-time */
             grace_ends_at: string | null;
+            /** @description It has a paid plan that an operator can end. An organization on Free can have one too, while its last payment is late; it goes on a managed plan only without one. */
+            has_subscription: boolean;
             /** @description What the month brought. */
             month_credits: number;
             org_id: string;
@@ -6565,6 +6569,8 @@ export type components = {
             /** @enum {string} */
             state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
             suspended: boolean;
+            /** @description The organization's time zone (IANA), which its emails' dates use. */
+            time_zone: string;
             /** Format: date-time */
             trial_ends_at: string | null;
             /** @description What uses cost past the last credit this month. */
@@ -6786,7 +6792,7 @@ export type components = {
         OpsOrg: {
             /** @description Set on a managed account; null otherwise. */
             allowances: {
-                /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+                /** @description AI credits a month. Left out, what the minutes, texts and transfers cost. */
                 ai_credits?: number;
                 phone_numbers: number;
                 text_segments: number;
@@ -6824,7 +6830,7 @@ export type components = {
         OpsOrgPatch: {
             /** @description A billing change: also needs voice.billing.manage. */
             allowances?: {
-                /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+                /** @description AI credits a month. Left out, what the minutes, texts and transfers cost. */
                 ai_credits?: number;
                 phone_numbers: number;
                 text_segments: number;
@@ -7496,7 +7502,7 @@ export type components = {
              */
             ends_at: string | null;
             /**
-             * @description `waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one.
+             * @description `waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one, or its business left it.
              * @enum {string}
              */
             status: "waiting" | "available" | "running" | "used" | "unavailable";

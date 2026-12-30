@@ -1396,6 +1396,10 @@
             "type": "boolean",
             "description": "The organization is suspended: nothing may use credits."
           },
+          "time_zone": {
+            "type": "string",
+            "description": "The organization's time zone (IANA), which its emails' dates use."
+          },
           "plan": {
             "type": "object",
             "properties": {
@@ -1905,6 +1909,7 @@
         "required": [
           "state",
           "suspended",
+          "time_zone",
           "plan",
           "currency",
           "month_start",
@@ -2082,7 +2087,7 @@
               "used",
               "unavailable"
             ],
-            "description": "`waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one."
+            "description": "`waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one, or its business left it."
           },
           "available_from": {
             "type": [
@@ -3364,10 +3369,11 @@
           "unanswered",
           "under_10_seconds",
           "verification_code",
+          "broken_off",
           "not_priced",
           null
         ],
-        "description": "Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, or a kind of use that has no price."
+        "description": "Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, an AI reply that broke off, or a kind of use that has no price."
       },
       "OpsCatalog": {
         "type": "object",
@@ -4607,6 +4613,10 @@
           "org_name": {
             "type": "string"
           },
+          "time_zone": {
+            "type": "string",
+            "description": "The organization's time zone (IANA), which its emails' dates use."
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -4620,6 +4630,10 @@
           },
           "suspended": {
             "type": "boolean"
+          },
+          "has_subscription": {
+            "type": "boolean",
+            "description": "It has a paid plan that an operator can end. An organization on Free can have one too, while its last payment is late; it goes on a managed plan only without one."
           },
           "plan_key": {
             "type": [
@@ -4795,7 +4809,7 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 100000000,
-                "description": "Each month's AI credits. Left out, the minutes, texts and transfers above say how many."
+                "description": "AI credits a month. Left out, what the minutes, texts and transfers cost."
               }
             },
             "required": [
@@ -4810,8 +4824,10 @@
         "required": [
           "org_id",
           "org_name",
+          "time_zone",
           "state",
           "suspended",
+          "has_subscription",
           "plan_key",
           "plan_name",
           "plan_version",
@@ -5924,7 +5940,7 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 100000000,
-            "description": "Each month's AI credits. Left out, the minutes, texts and transfers above say how many."
+            "description": "AI credits a month. Left out, what the minutes, texts and transfers cost."
           }
         },
         "required": [
@@ -9529,7 +9545,7 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 100000000,
-                "description": "Each month's AI credits. Left out, the minutes, texts and transfers above say how many."
+                "description": "AI credits a month. Left out, what the minutes, texts and transfers cost."
               }
             },
             "required": [
@@ -9607,7 +9623,7 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 100000000,
-                "description": "Each month's AI credits. Left out, the minutes, texts and transfers above say how many."
+                "description": "AI credits a month. Left out, what the minutes, texts and transfers cost."
               }
             },
             "required": [
