@@ -103,7 +103,7 @@ async function setup(options: { wired?: boolean } = {}) {
   const { db } = await database.ready();
   await writeBinding(db, fakeBinding('email', ['alpha', 'beta', 'gamma'], { levels: { gamma: 'coded' } }));
   await writeBinding(db, fakeBinding('voice.outbound', ['gpt-live', 'ultravox'], { levels: { ultravox: 'coded' } }));
-  await writeBinding(db, fakeBinding('payments', ['polar', 'paddle']));
+  await writeBinding(db, fakeBinding('payments', ['stripe', 'authorizenet']));
   await writeBinding(db, fakeBinding('carrier', ['twilio', 'telnyx']));
   await writeBinding(db, fakeBinding('carrier.numbers', ['twilio', 'telnyx']));
   await writeBinding(db, fakeBinding('llm.jobs', ['openai', 'anthropic'], { levels: { anthropic: 'coded' } }));
@@ -194,8 +194,8 @@ describe('GET /v1/ops/vendors', () => {
         .catch(() => undefined);
     }
     const items = (await call('GET', '/v1/ops/vendors', 'reader')).body.items as Listed[];
-    const polar = items.find((item) => item.dependency === 'payments')?.adapters[0];
-    expect(polar).toMatchObject({ id: 'polar', breaker: 'open', healthy: false });
+    const stripe = items.find((item) => item.dependency === 'payments')?.adapters[0];
+    expect(stripe).toMatchObject({ id: 'stripe', breaker: 'open', healthy: false });
   });
 });
 
@@ -254,9 +254,9 @@ describe('POST /v1/ops/vendors/{dependency}/failover', () => {
   it('needs voice.billing.manage to switch payments, and lets an operator switch it although it never switches by itself', async () => {
     const { call } = await setup();
     expect((await call('POST', '/v1/ops/vendors/payments/failover', 'manager', { reason: 'x' })).status).toBe(403);
-    const switched = await call('POST', '/v1/ops/vendors/payments/failover', 'billing', { reason: 'polar outage' });
+    const switched = await call('POST', '/v1/ops/vendors/payments/failover', 'billing', { reason: 'stripe outage' });
     expect(switched.status).toBe(200);
-    expect(switched.body.active_adapter).toBe('paddle');
+    expect(switched.body.active_adapter).toBe('authorizenet');
   });
 
   it('is refused to a reader', async () => {

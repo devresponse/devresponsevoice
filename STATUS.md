@@ -40,7 +40,7 @@ H1 checklist (design 20.5):
 - [ ] Where pages and the digest go: `OBSERVABILITY_PAGE_EMAILS` and `OBSERVABILITY_DIGEST_EMAILS` (item 6)
 - [ ] A paging tool and a status page
 - [ ] Before Wave 3: Ultravox, ElevenLabs, Telnyx and turbopuffer
-- [ ] During Wave 2: applications to Polar, Stripe and Paddle
+- [ ] Before the first sale: the Stripe account, its keys, and its written answer on outbound calls and credits (docs/design/billing-design.md)
 
 ## Wave 0: Foundation
 

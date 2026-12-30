@@ -285,14 +285,14 @@ export const FAILOVER_CONTRACT_ADAPTERS: {
   'voice.outbound': { 'gpt-live': 'openai', ultravox: 'ultravox' },
   'llm.jobs': { openai: 'openai', anthropic: null },
   'carrier.numbers': { twilio: 'twilio', telnyx: 'telnyx' },
-  payments: ['polar', 'paddle'],
+  payments: ['stripe', 'authorizenet'],
   'search.index': ['postgres', 'turbopuffer'],
 };
 
 /** The manual-only dependencies' adapters in the suite's bindings: the first is live, the second ready. */
 const MANUAL_ONLY_ADAPTERS: Readonly<Record<string, readonly [string, string]>> = {
   'carrier.numbers': ['twilio', 'telnyx'],
-  payments: ['polar', 'paddle'],
+  payments: ['stripe', 'authorizenet'],
 };
 
 /**
@@ -377,7 +377,7 @@ export function failoverContract(subject: string, options: FailoverContractOptio
    * The suite's starting bindings, read once the cache has expired: `email` with alpha live, beta
    * ready and gamma coded; `voice.outbound` with gpt-live live and ultravox ready; `llm.jobs` with
    * openai live and anthropic ready; `carrier.numbers` and `payments`, manual only, with twilio and
-   * polar live and telnyx and paddle ready. The `search.index` tests write their own binding.
+   * stripe live and telnyx and authorizenet ready. The `search.index` tests write their own binding.
    */
   const start = async (
     { driver }: FailoverInstance,
@@ -389,7 +389,7 @@ export function failoverContract(subject: string, options: FailoverContractOptio
     await driver.setBinding(bindingOf('voice.outbound', ['gpt-live', 'ultravox']));
     await driver.setBinding(bindingOf('llm.jobs', ['openai', 'anthropic']));
     await driver.setBinding(bindingOf('carrier.numbers', ['twilio', 'telnyx']));
-    await driver.setBinding(bindingOf('payments', ['polar', 'paddle']));
+    await driver.setBinding(bindingOf('payments', ['stripe', 'authorizenet']));
     await driver.advance(CACHE_MS);
   };
   /** Opens the platform breaker on email's alpha: ATTEMPTS vendor-side failures. */
