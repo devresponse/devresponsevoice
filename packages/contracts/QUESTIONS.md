@@ -1988,6 +1988,12 @@ The prober learns what the agent did from Voice's own records of the call (the `
 - **Free uses are recorded** all the same: staff emails, emails received, instant chat answers, calls under 10 seconds, claim codes of AlloPages (`SMS_CLAIM_CODE_SOURCE`).
 - **Superseded:** Q117's and Q126's half of the included minutes is half of the month's credits; the flag of overage, `checkUse` for one text segment at a time and `countTextSegments` are gone.
 
+### Q282. What the billing API says since AI credits
+
+**Design.** 14.6 lists the calls with allowances, an overage cap and ledger lines per call. docs/design/billing-design.md, section 10, changes some and adds others, without their shapes.
+
+**Reading.** The billing operations answered 501, so their shapes were corrected before they are built (apps/server/QUESTIONS.md Q9). Credits leave as numbers of credits with up to three decimals. `/v1/billing/cap` is gone: credits are paid in advance, so there is no overage to cap, and `billing.cap_reached` is never sent. `/v1/billing/entitlements` needs only a valid token, because every member's screens and AlloPages say why something is locked; it shows no money. An operator's gift of credits past `GIFT_ALONE_CREDITS` in `GIFT_WINDOW_DAYS` waits for another operator: that is our reading of the answer to question 11, which named no person. The connector gives a link to pay and changes no plan ("Claude can't pay, change the tier or switch on automatic top-up").
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

@@ -1,74 +1,256 @@
-// 14.6 "Billing API", the organization's side. The catalog's plans are the contracts'
-// (`CatalogPlanSchema`), with each plan's `call_limit_seconds` (14.3 "Call limit"; contracts Q196).
-// Act-as reads billing but never changes it (contracts `ROUTE_SCOPES`, BL-2, 14.9).
+// 14.6 "Billing API", the organization's side, as docs/design/billing-design.md changed it: one balance
+// of AI credits, tiers, packs. Act-as reads billing but never changes it (contracts `ROUTE_SCOPES`,
+// BL-2, 14.9). Credits are numbers with up to three decimals: Voice counts whole thousandths, because a
+// call is billed by the second.
 
 import {
   BillingAccountStateSchema,
-  CatalogPlanSchema,
+  BillingPeriodSchema,
+  CreditEventSchema,
   CurrencySchema,
-  NonNegativeMoneyJsonSchema,
+  PLAN_FEATURES,
+  PlanFeatureSchema,
+  PlanLimitsSchema,
 } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, jsonResponse } from '../../route.ts';
-import { Id, Money, Timestamp, text } from '../shared.ts';
+import { Id, Money, Timestamp, text, UsageKindSchema } from '../shared.ts';
 
-export const BillingPlanSchema = CatalogPlanSchema.meta({ id: 'BillingPlan' });
+const count = z.number().int().nonnegative();
+
+/** An amount of AI credits, 0 or more. */
+export const Credits = z.number().nonnegative();
+
+// Tiers, prices and packs ---------------------------------------------------------------------------
+
+export const BillingPriceSchema = z
+  .object({
+    id: z.string().meta({ description: 'The price and its version, such as `pro-month-cad@1`.' }),
+    period: BillingPeriodSchema,
+    amount: Money,
+  })
+  .meta({ id: 'BillingPrice', description: 'What is paid every month or every year, before sales tax.' });
+
+export const BillingPlanLimitsSchema = z
+  .object({
+    agents: PlanLimitsSchema.shape.agents,
+    knowledge_mb: PlanLimitsSchema.shape.knowledge_mb,
+    phone_numbers: PlanLimitsSchema.shape.phone_numbers.meta({ description: 'Phone numbers the price includes.' }),
+    directory_posts: PlanLimitsSchema.shape.directory_posts.meta({
+      description: 'Messages posted on AlloPages each month. AlloPages counts them.',
+    }),
+  })
+  .meta({ id: 'BillingPlanLimits' });
+
+export const BillingPlanSchema = z
+  .object({
+    key: z.string().meta({ description: 'Such as `free`, `starter`, `pro` or `enterprise`.' }),
+    name: z.string(),
+    version: z.number().int().positive(),
+    agreed: z.boolean().meta({ description: 'Set up by DevResponse for one organization; not bought on the page.' }),
+    current: z.boolean().meta({ description: 'The tier this organization has now.' }),
+    credits: Credits.nullable().meta({ description: 'AI credits each month; null when they are agreed.' }),
+    features: z.array(PlanFeatureSchema),
+    limits: BillingPlanLimitsSchema.nullable().meta({ description: 'Null when they are agreed.' }),
+    call_limit_seconds: z.number().int().positive().meta({ description: 'The longest one call may last.' }),
+    prices: z.array(BillingPriceSchema).meta({ description: 'Empty for the free tier and an agreed one.' }),
+  })
+  .meta({ id: 'BillingPlan' });
+
+export const BillingPackSchema = z
+  .object({ id: z.string(), credits: Credits, amount: Money })
+  .meta({ id: 'BillingPack', description: 'Credits bought once. They never end while the account is open.' });
+
+export const CreditRateSchema = z
+  .object({
+    event: CreditEventSchema,
+    credits: Credits,
+    per: z.number().int().positive(),
+    unit: z.enum(['second', 'transfer', 'segment', 'reply']),
+  })
+  .meta({ id: 'CreditRate', description: 'What one kind of use costs: `credits` for every `per` units.' });
 
 export const BillingPlansSchema = z
-  .object({ currency: CurrencySchema, plans: z.array(BillingPlanSchema) })
-  .meta({ id: 'BillingPlans', description: "The plans on offer, with prices in the account's currency only." });
+  .object({
+    currency: CurrencySchema,
+    plans: z.array(BillingPlanSchema).meta({ description: 'The tiers on offer, the lowest first.' }),
+    packs: z.array(BillingPackSchema),
+    extra_number: BillingPriceSchema.nullable().meta({ description: 'What one more phone number costs.' }),
+    rates: z.array(CreditRateSchema).meta({ description: 'What each kind of use costs now.' }),
+    trial: z.object({
+      plan_key: z.string(),
+      credits: Credits,
+      days: z.number().int().positive(),
+    }),
+  })
+  .meta({ id: 'BillingPlans', description: "The tiers and packs on offer, with prices in the account's currency." });
+
+// The account ---------------------------------------------------------------------------------------
+
+export const PlanRefSchema = z
+  .object({ key: z.string(), name: z.string(), version: z.number().int().positive() })
+  .meta({ id: 'BillingPlanRef' });
+
+export const CreditKindSchema = z
+  .enum(['trial', 'promo', 'plan', 'pack', 'gift'])
+  .meta({ id: 'CreditKind', description: "Where credits came from: `plan` is the month's own." });
+
+export const CreditBalanceSchema = z
+  .object({
+    available: Credits.meta({ description: 'What new use may take now: what is left, less what is held.' }),
+    held: Credits.meta({ description: 'Set aside for calls, texts and replies that are still running.' }),
+    left: Credits.meta({ description: 'Everything left, of every kind.' }),
+    by_kind: z
+      .array(z.object({ kind: CreditKindSchema, left: Credits }))
+      .meta({ description: 'What is left of each kind, in the order it is used.' }),
+  })
+  .meta({ id: 'CreditBalance' });
+
+/** What one month used, in pieces and in credits. */
+export const MonthUsageSchema = z
+  .object({
+    credits: Credits.meta({ description: 'The credits the month used, of every kind.' }),
+    uncharged_credits: Credits.meta({
+      description: 'What uses cost past the last credit. Nobody pays it: a call is never cut off for it.',
+    }),
+    call_seconds: count,
+    own_key_seconds: count.meta({ description: "Of all call seconds, those on the organization's own vendor keys." }),
+    outbound_seconds: count.meta({ description: 'Of all call seconds, those of outbound calls.' }),
+    transfers: count,
+    texts_sent: count.meta({ description: 'Text segments sent.' }),
+    texts_received: count.meta({ description: 'Text segments received.' }),
+    ai_chat_replies: count,
+    ai_email_replies: count,
+    ai_text_replies: count,
+    instant_answers: count.meta({ description: 'Chat answers given without AI. Free.' }),
+    emails_sent: count.meta({ description: 'Mails people sent. Free.' }),
+    emails_received: count.meta({ description: 'Free.' }),
+  })
+  .meta({ id: 'BillingMonthUsage' });
 
 export const BillingAccountSchema = z
   .object({
-    plan_key: z.string().nullable().meta({ description: 'Null on Free limits with no plan.' }),
-    price_key: z.string().nullable(),
-    price_version: z.number().int().positive().nullable(),
     state: BillingAccountStateSchema,
+    suspended: z.boolean().meta({ description: 'The organization is suspended: nothing may use credits.' }),
+    plan: PlanRefSchema.meta({ description: 'The tier whose terms apply now.' }),
     currency: CurrencySchema,
-    cycle_start: Timestamp,
-    cycle_end: Timestamp,
-    usage: z.object({
-      included_seconds: z.number().int().nonnegative(),
-      used_seconds: z.number().int().nonnegative(),
-      outbound_seconds: z.number().int().nonnegative(),
-      overage_amount: Money,
+    month_start: Timestamp,
+    month_end: Timestamp.meta({ description: "When the month's unused credits end and the next month's come." }),
+    month_credits: Credits.meta({ description: "What the month brought: the tier's credits, or the trial's." }),
+    credits: CreditBalanceSchema,
+    usage: MonthUsageSchema,
+    features: z.array(PlanFeatureSchema),
+    limits: BillingPlanLimitsSchema.nullable().meta({ description: 'Null on an agreed tier.' }),
+    call_limit_seconds: z.number().int().positive().meta({ description: 'The longest one call may last.' }),
+    trial_ends_at: Timestamp.nullable(),
+    grace_ends_at: Timestamp.nullable().meta({
+      description: 'A payment failed: the tier is kept until then, and outbound calls pause at once.',
     }),
-    cap: NonNegativeMoneyJsonSchema.nullable().meta({
-      description: 'The most overage a cycle may cost; null for no cap.',
-    }),
-    call_limit_seconds: z.number().int().positive().meta({ description: 'The longest one call may last (14.3).' }),
-    grace_ends_at: Timestamp.nullable(),
-    paid_until: Timestamp.nullable(),
+    paid_until: Timestamp.nullable().meta({ description: 'Canceled: the tier is kept until then.' }),
   })
   .meta({ id: 'BillingAccount' });
 
+export const CreditLotSchema = z
+  .object({
+    id: Id,
+    kind: CreditKindSchema,
+    granted: Credits,
+    left: Credits,
+    starts_at: Timestamp,
+    ends_at: Timestamp.nullable().meta({ description: 'Null: never, while the account is open.' }),
+    frozen: z.boolean().meta({ description: 'Their payment is disputed: kept, and not usable for now.' }),
+    note: z.string().nullable(),
+  })
+  .meta({ id: 'CreditLot', description: 'Credits that came together, with one end.' });
+
+export const BillingCreditsSchema = z
+  .object({
+    balance: CreditBalanceSchema,
+    lots: z.array(CreditLotSchema).meta({
+      description: 'The credits not used up or ended, in the order they are used: those that end first, first.',
+    }),
+  })
+  .meta({ id: 'BillingCredits' });
+
+export const EntitlementsSchema = z
+  .object({
+    plan: PlanRefSchema,
+    state: BillingAccountStateSchema,
+    suspended: z.boolean(),
+    features: z.array(
+      z.object({
+        feature: PlanFeatureSchema,
+        included: z.boolean(),
+        plan: z
+          .object({ key: z.string(), name: z.string() })
+          .nullable()
+          .meta({ description: 'The lowest tier on offer that has the feature.' }),
+      }),
+    ),
+    limits: BillingPlanLimitsSchema.nullable().meta({ description: 'Null on an agreed tier: no limit.' }),
+    call_limit_seconds: z.number().int().positive(),
+    credits_left: z.boolean().meta({ description: 'Whether any AI credits are available now.' }),
+  })
+  .meta({
+    id: 'Entitlements',
+    description: `What the organization may use now. The features are ${PLAN_FEATURES.join(', ')}; the list may grow. A person needs their own permission besides.`,
+  });
+
+// Buying --------------------------------------------------------------------------------------------
+
 export const CheckoutSchema = z
   .object({
-    price_key: text(100),
-    discount_code: text(100).optional(),
+    item: text(100).meta({
+      description: "What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it.",
+    }),
+    promo_code: text(40).optional(),
     return_url: z.url().optional().meta({ description: "Where the provider's page sends the person back to." }),
   })
   .meta({ id: 'Checkout' });
 
+export const BillingOrderSchema = z
+  .object({
+    id: Id,
+    kind: z.enum(['plan', 'upgrade', 'pack', 'top_up', 'extra_number']),
+    item: z.string().meta({ description: 'What it buys, as in `Checkout`.' }),
+    status: z.enum(['open', 'paid', 'failed', 'expired', 'canceled']).meta({
+      description:
+        '`open` until the provider confirms the payment. Coming back from its page changes nothing by itself.',
+    }),
+    amount: Money.meta({ description: 'Before sales tax, after any promo code.' }),
+    created_at: Timestamp,
+    completed_at: Timestamp.nullable(),
+  })
+  .meta({ id: 'BillingOrder', description: 'One purchase, from the click to the payment.' });
+
 export const CheckoutResultSchema = z
-  .discriminatedUnion('result', [
-    z.object({ result: z.literal('redirect'), url: z.url().meta({ description: "The provider's checkout page." }) }),
-    z.object({ result: z.literal('changed'), account: BillingAccountSchema }),
-  ])
+  .object({
+    order: BillingOrderSchema,
+    url: z.url().nullable().meta({
+      description: "The provider's page where the person pays; null when nothing is left to pay there.",
+    }),
+  })
   .meta({ id: 'CheckoutResult' });
+
+export const ChangePlanSchema = z
+  .object({ price: text(100).meta({ description: "The `id` of a tier's price, as `/v1/billing/plans` lists it." }) })
+  .meta({ id: 'ChangePlan' });
+
+export const ChangePlanResultSchema = z
+  .object({
+    account: BillingAccountSchema,
+    order: BillingOrderSchema.nullable().meta({ description: 'What an upgrade charges now; null for a later change.' }),
+    url: z.url().nullable().meta({ description: "Set when the card's bank asks the person to confirm the payment." }),
+  })
+  .meta({ id: 'ChangePlanResult' });
 
 export const BillingCycleSchema = z
   .object({
-    cycle_start: Timestamp,
-    cycle_end: Timestamp,
-    included_seconds: z.number().int().nonnegative(),
-    used_seconds: z.number().int().nonnegative(),
-    outbound_seconds: z.number().int().nonnegative(),
-    own_key_seconds: z.number().int().nonnegative(),
-    text_segments: z.number().int().nonnegative(),
-    transfers: z.number().int().nonnegative(),
-    overage_amount: Money,
+    month_start: Timestamp,
+    month_end: Timestamp,
+    month_credits: Credits.meta({ description: 'What the month brought.' }),
+    usage: MonthUsageSchema,
   })
   .meta({ id: 'BillingCycle' });
 
@@ -83,15 +265,42 @@ export const InvoiceSchema = z
   })
   .meta({ id: 'Invoice' });
 
+/** Why a finished use cost nothing. */
+export const FreeReasonSchema = z
+  .enum(['own_account', 'rejected', 'unanswered', 'under_10_seconds', 'verification_code', 'not_priced'])
+  .meta({
+    id: 'FreeReason',
+    description:
+      "Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, or a kind of use that has no price.",
+  });
+
 export const LedgerLineSchema = z
   .object({
     id: Id,
-    kind: z.enum(['overage_minutes', 'own_key_minutes', 'text_segments', 'transfers', 'extra_numbers']),
-    quantity: z.number().int().nonnegative(),
-    unit_price: Money,
-    amount: Money,
-    call_id: Id.nullable().meta({ description: 'The call the line comes from (BL-9).' }),
     at: Timestamp,
+    type: z.enum(['use', 'grant', 'end', 'refund', 'correction']).meta({
+      description:
+        '`use`: a call, text, reply or mail, or its correction. `grant`: credits that came. `end`: unused credits that ended. `refund`: credits whose payment went back. `correction`: a change an operator made.',
+    }),
+    credits: z.number().meta({ description: 'What the line changed: below 0 for credits used or gone.' }),
+    use: z
+      .object({
+        kind: UsageKindSchema,
+        quantity: z.number().int().meta({
+          description: 'In the unit of its kind. Below 0 on a correction that counts fewer.',
+        }),
+        source: z.object({ module: z.string(), id: z.string() }).meta({
+          description: 'What it was: a call (`calls`), a text (`sms`), a chat message (`chat`) or a mail (`email`).',
+        }),
+        free: FreeReasonSchema.nullable(),
+        uncharged_credits: z.number().meta({ description: 'What it cost past the last credit. Nobody pays it.' }),
+      })
+      .nullable()
+      .meta({ description: 'Set on a `use`.' }),
+    lot: z
+      .object({ id: Id, kind: CreditKindSchema, note: z.string().nullable() })
+      .nullable()
+      .meta({ description: 'The credits that came or went; null on a `use`, which may take from several.' }),
   })
   .meta({ id: 'LedgerLine' });
 
@@ -102,8 +311,8 @@ export const listBillingPlans = defineRoute(
     path: '/v1/billing/plans',
     operationId: 'listBillingPlans',
     tags: ['Billing'],
-    summary: "The plans on offer, in the account's currency",
-    responses: { 200: jsonResponse(BillingPlansSchema, 'The plans.') },
+    summary: "The tiers and packs on offer, in the account's currency, and what each use costs",
+    responses: { 200: jsonResponse(BillingPlansSchema, 'The tiers.') },
   },
 );
 
@@ -114,8 +323,32 @@ export const getBillingAccount = defineRoute(
     path: '/v1/billing/account',
     operationId: 'getBillingAccount',
     tags: ['Billing'],
-    summary: 'Plan, state, cycle, usage, cap and currency',
+    summary: "The tier, the AI credits left, and this month's use",
     responses: { 200: jsonResponse(BillingAccountSchema, 'The billing account.') },
+  },
+);
+
+export const getBillingCredits = defineRoute(
+  { group: 'billing.account' },
+  {
+    method: 'get',
+    path: '/v1/billing/credits',
+    operationId: 'getBillingCredits',
+    tags: ['Billing'],
+    summary: 'The AI credits left, by where they came from and when they end',
+    responses: { 200: jsonResponse(BillingCreditsSchema, 'The credits.') },
+  },
+);
+
+export const getEntitlements = defineRoute(
+  { group: 'billing.entitlements' },
+  {
+    method: 'get',
+    path: '/v1/billing/entitlements',
+    operationId: 'getEntitlements',
+    tags: ['Billing'],
+    summary: 'What the organization may use now, and the tier each locked feature needs',
+    responses: { 200: jsonResponse(EntitlementsSchema, 'The features and limits.') },
   },
 );
 
@@ -126,9 +359,9 @@ export const checkout = defineRoute(
     path: '/v1/billing/checkout',
     operationId: 'checkout',
     tags: ['Billing'],
-    summary: "Buy a plan: the provider's page, or the change made at once",
+    summary: "Buy a tier or a pack of credits: answers the provider's page to pay on",
     request: { body: { content: { 'application/json': { schema: CheckoutSchema } }, required: true } },
-    responses: { 200: jsonResponse(CheckoutResultSchema, 'Where to go next.') },
+    responses: { 200: jsonResponse(CheckoutResultSchema, 'The order, and where to pay.') },
   },
 );
 
@@ -139,14 +372,14 @@ export const changePlan = defineRoute(
     path: '/v1/billing/change-plan',
     operationId: 'changePlan',
     tags: ['Billing'],
-    summary: 'Move to another plan',
+    summary: 'Move to another tier: a higher one at once, a lower one when the paid period ends',
     request: {
       body: {
-        content: { 'application/json': { schema: z.object({ price_key: text(100) }).meta({ id: 'ChangePlan' }) } },
+        content: { 'application/json': { schema: ChangePlanSchema } },
         required: true,
       },
     },
-    responses: { 200: jsonResponse(CheckoutResultSchema, "The account, or the provider's page.") },
+    responses: { 200: jsonResponse(ChangePlanResultSchema, 'The account, and what is charged now.') },
   },
 );
 
@@ -157,29 +390,7 @@ export const cancelPlan = defineRoute(
     path: '/v1/billing/cancel',
     operationId: 'cancelPlan',
     tags: ['Billing'],
-    summary: 'Cancel the plan at the end of the paid period',
-    responses: { 200: jsonResponse(BillingAccountSchema, 'The account.') },
-  },
-);
-
-export const putBillingCap = defineRoute(
-  { group: 'billing.cap' },
-  {
-    method: 'put',
-    path: '/v1/billing/cap',
-    operationId: 'putBillingCap',
-    tags: ['Billing'],
-    summary: 'Set or remove the overage cap',
-    request: {
-      body: {
-        content: {
-          'application/json': {
-            schema: z.object({ cap: NonNegativeMoneyJsonSchema.nullable() }).meta({ id: 'BillingCapPut' }),
-          },
-        },
-        required: true,
-      },
-    },
+    summary: 'Cancel the tier at the end of the paid period',
     responses: { 200: jsonResponse(BillingAccountSchema, 'The account.') },
   },
 );
@@ -203,9 +414,9 @@ export const listBillingCycles = defineRoute(
     path: '/v1/billing/cycles',
     operationId: 'listBillingCycles',
     tags: ['Billing'],
-    summary: 'Usage per cycle, newest first',
+    summary: 'Credits and use per billing month, newest first',
     request: { query: PageQuerySchema },
-    responses: { 200: jsonResponse(pageSchema(BillingCycleSchema, 'BillingCycle'), 'A page of cycles.') },
+    responses: { 200: jsonResponse(pageSchema(BillingCycleSchema, 'BillingCycle'), 'A page of months.') },
   },
 );
 
@@ -229,10 +440,15 @@ export const listLedger = defineRoute(
     path: '/v1/billing/ledger',
     operationId: 'listLedger',
     tags: ['Billing'],
-    summary: "A cycle's ledger lines, back to the calls",
+    summary: 'The history of the credits, newest first: every use, and the credits that came and went',
     request: {
       query: PageQuerySchema.extend({
-        cycle: z.iso.date().optional().meta({ description: "The cycle's first day; the current cycle when left out." }),
+        month_start: Timestamp.optional().meta({
+          description: "One month, by the `month_start` its account or cycle shows; every month's when left out.",
+        }),
+        type: z.enum(['use', 'credits']).optional().meta({
+          description: 'Only the uses, or only the credits that came and went.',
+        }),
       }),
     },
     responses: { 200: jsonResponse(pageSchema(LedgerLineSchema, 'LedgerLine'), 'A page of lines.') },
@@ -242,10 +458,11 @@ export const listLedger = defineRoute(
 export const BILLING_ROUTES = [
   listBillingPlans,
   getBillingAccount,
+  getBillingCredits,
+  getEntitlements,
   checkout,
   changePlan,
   cancelPlan,
-  putBillingCap,
   openBillingPortal,
   listBillingCycles,
   listInvoices,

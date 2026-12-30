@@ -10,16 +10,47 @@ import { type AnyTransaction, type CoreAuditLogTable, inModule } from '@devrespo
 import { type Selectable, sql } from 'kysely';
 import { core } from './db.ts';
 
-/** The kinds of usage the API shows (UsageLineSchema). */
-export type UsageKind = 'voice_in_seconds' | 'voice_out_seconds' | 'transfers' | 'sms' | 'amd';
+/** The kinds of usage the API shows (api-kit UsageKindSchema). */
+export type UsageKind =
+  | 'voice_in_seconds'
+  | 'voice_out_seconds'
+  | 'transfers'
+  | 'sms'
+  | 'sms_in'
+  | 'ai_chat_replies'
+  | 'ai_email_replies'
+  | 'ai_text_replies'
+  | 'instant_answers'
+  | 'emails'
+  | 'emails_received'
+  | 'amd';
 
 /**
  * `billing.usage.kind` as the API names it: `sms_segments` is the API's `sms`, as the usage table
- * called it before the split; the kinds the API has no name for (mms, emails, AI chat replies, which
- * nothing counted before the split) are left out of `/v1/usage` and `/v1/ops/usage` (README.md).
+ * called it before the split, and `sms_in_segments` its `sms_in`. `mms`, which nothing counts, has no
+ * name in the API and is left out of `/v1/usage` and `/v1/ops/usage` (README.md).
  */
-export const API_USAGE_KIND = sql<UsageKind>`case kind when 'sms_segments' then 'sms' else kind end`;
-export const API_KINDS = ['voice_in_seconds', 'voice_out_seconds', 'transfers', 'sms_segments', 'amd'];
+export const API_USAGE_KIND = sql<UsageKind>`case kind when 'sms_segments' then 'sms' when 'sms_in_segments' then 'sms_in' else kind end`;
+export const API_KINDS = [
+  'voice_in_seconds',
+  'voice_out_seconds',
+  'transfers',
+  'sms_segments',
+  'sms_in_segments',
+  'ai_chat_replies',
+  'ai_email_replies',
+  'ai_text_replies',
+  'instant_answers',
+  'emails',
+  'emails_received',
+  'amd',
+];
+
+/**
+ * A kind's sum: never below 0, which a correction made in the month after the text it corrects could
+ * otherwise leave.
+ */
+export const USED = sql<string>`greatest(sum(quantity), 0)`;
 
 /** The month `now` falls in, in `timeZone`, as YYYY-MM. */
 export function monthAt(now: Date, timeZone: string): string {
@@ -53,7 +84,7 @@ export async function usageLines(
       .selectFrom('billing.usage')
       .select(API_USAGE_KIND.as('kind'))
       .select(['vendor', 'paid_by'])
-      .select((eb) => eb.fn.sum<string>('quantity').as('quantity'))
+      .select(USED.as('quantity'))
       .where('kind', 'in', API_KINDS)
       .where('at', '>=', start)
       .where('at', '<', end)

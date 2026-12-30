@@ -202,11 +202,19 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: 'get_billing',
-    title: 'Read the plan, invoices and ledger',
+    title: 'Read the plan, AI credits and invoices',
     description:
-      "Shows the plans on offer, the organization's plan and allowance, its billing cycles, invoices and ledger.",
+      "Shows the organization's plan (its tier), the AI credits it has left and when they end, what each month used, every use in the credits' history (listLedger), the invoices, the plans and credit packs on offer with what each use costs, and which features the plan has (getEntitlements; every member may read those).",
     kind: 'read',
-    actions: ['getBillingAccount', 'listBillingPlans', 'listBillingCycles', 'listInvoices', 'listLedger'],
+    actions: [
+      'getBillingAccount',
+      'getBillingCredits',
+      'getEntitlements',
+      'listBillingPlans',
+      'listBillingCycles',
+      'listInvoices',
+      'listLedger',
+    ],
     defaults: [{ action: 'getBillingAccount' }],
   },
   {
@@ -385,12 +393,12 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     actions: ['createCampaign', 'addCampaignContacts', 'startCampaign', 'pauseCampaign', 'cancelCampaign'],
   },
   {
-    name: 'change_plan',
-    title: 'Change the plan and spending cap',
+    name: 'get_payment_link',
+    title: 'Get a link to pay',
     description:
-      'Changes or cancels the plan, sets the spending cap, or gives a link to pay or to manage payment details. Changes of plan ask for confirmation. Payment details are entered only on the linked page.',
+      'Gives a link to buy a plan or a pack of AI credits (checkout), or to manage cards and invoices (openBillingPortal). Nothing is bought until the person pays on the linked page, the only place payment details are entered.',
     kind: 'write',
-    actions: ['changePlan', 'cancelPlan', 'putBillingCap', 'checkout', 'openBillingPortal'],
+    actions: ['checkout', 'openBillingPortal'],
   },
   {
     name: 'delete_record',
@@ -439,9 +447,17 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
   {
     name: 'list_customers',
     title: 'List customers',
-    description: 'Lists the organizations that use Voice, or reads one, its chat allowance, or the billing accounts.',
+    description:
+      'Lists the organizations that use Voice, or reads one, its chat allowance, the billing accounts with their AI credits, or the gifts of credits, such as those that wait for a second operator (listCreditGifts, status: waiting).',
     kind: 'read',
-    actions: ['listOpsOrgs', 'getOpsOrg', 'getOpsChatOrg', 'listOpsBillingAccounts'],
+    actions: [
+      'listOpsOrgs',
+      'getOpsOrg',
+      'getOpsChatOrg',
+      'listOpsBillingAccounts',
+      'getOpsBillingAccount',
+      'listCreditGifts',
+    ],
     defaults: [{ action: 'listOpsOrgs' }],
   },
   {
@@ -475,9 +491,17 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'save_customer',
     title: 'Set up or change a customer',
     description:
-      'Turns Voice on for an organization, or changes its outbound permission, allowances, chat replies, managed plan or credits.',
+      'Turns Voice on for an organization, or changes its outbound permission, allowances, chat replies or managed plan, or gives it AI credits. A large gift of credits waits until another operator approves it. Giving and approving ask for confirmation.',
     kind: 'write',
-    actions: ['enableOpsOrg', 'patchOpsOrg', 'putOpsChatOrg', 'putManagedAccount', 'addCredits'],
+    actions: [
+      'enableOpsOrg',
+      'patchOpsOrg',
+      'putOpsChatOrg',
+      'putManagedAccount',
+      'addCredits',
+      'approveCreditGift',
+      'declineCreditGift',
+    ],
   },
   {
     name: 'restrict_customer',
@@ -543,6 +567,8 @@ export const UI_ONLY: Readonly<Record<string, { what: string; page: string }>> =
   createChatChannel: { what: 'connecting a messaging app, with its key', page: '/app/voice/chat-channels' },
   createWebhook: { what: 'adding a webhook, whose signing secret is shown once', page: '/app/voice/webhooks' },
   putContactPin: { what: "a contact's PIN", page: '/app/voice/contacts' },
+  changePlan: { what: 'moving to another plan', page: '/app/voice/billing' },
+  cancelPlan: { what: 'cancelling the plan', page: '/app/voice/billing' },
 };
 
 /** Fields that hold a secret, on operations a tool runs: never offered, and refused when sent. */
@@ -581,8 +607,8 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'createCallTask',
   'startCampaign',
   'cancelCampaign',
-  'changePlan',
-  'cancelPlan',
+  'addCredits',
+  'approveCreditGift',
   'suspendOpsOrg',
   'failoverVendor',
   'switchBackVendor',

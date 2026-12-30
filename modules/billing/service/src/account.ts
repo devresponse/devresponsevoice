@@ -143,6 +143,11 @@ export async function termsAt(
   return planTerms(db, catalog, account.plan.key, account.plan.version);
 }
 
+/** Whether an organization's `orgs` row says it is suspended, by the operator or in the kit. */
+export function isSuspended(org: { operator_suspended_at: Date | null; kit_status: string }): boolean {
+  return org.operator_suspended_at !== null || org.kit_status === 'suspended' || org.kit_status === 'deleted';
+}
+
 /** What a tier's features say of outbound. */
 export function outboundOf(terms: PlanTerms): Exclude<BillingOutboundAccess, 'paused'> {
   if (terms.features.includes('campaigns')) return 'all';

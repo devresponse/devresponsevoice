@@ -194,8 +194,8 @@ export const ROUTE_GROUPS = [
   'usage',
   'billing.plans',
   'billing.account',
+  'billing.entitlements',
   'billing.checkout',
-  'billing.cap',
   'billing.portal',
   'billing.history',
   'webhooks',
@@ -434,8 +434,19 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   'billing.plans': { api: 'v1', paths: ['/v1/billing/plans'], read: BILLING_READ, write: null, actAs: 'read_only' },
   'billing.account': {
     api: 'v1',
-    paths: ['/v1/billing/account'],
+    paths: ['/v1/billing/account', '/v1/billing/credits'],
     read: BILLING_READ,
+    write: null,
+    actAs: 'read_only',
+  },
+  /**
+   * What the organization's tier has, for every member: a screen, an assistant and AlloPages must be able
+   * to say why something is locked (docs/design/billing-design.md, section 10 "API"). It shows no money.
+   */
+  'billing.entitlements': {
+    api: 'v1',
+    paths: ['/v1/billing/entitlements'],
+    read: TOKEN,
     write: null,
     actAs: 'read_only',
   },
@@ -446,7 +457,6 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     write: BILLING_MANAGE,
     actAs: 'read_only',
   },
-  'billing.cap': { api: 'v1', paths: ['/v1/billing/cap'], read: null, write: BILLING_MANAGE, actAs: 'read_only' },
   /** The provider's portal changes cards and cancels plans (14.6). */
   'billing.portal': { api: 'v1', paths: ['/v1/billing/portal'], read: null, write: BILLING_MANAGE, actAs: 'read_only' },
   'billing.history': {
@@ -519,10 +529,10 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     write: OPS_BILLING_MANAGE,
     actAs: 'refused',
   },
-  /** 14.6 "Accounts": managed allowances and credits. */
+  /** 14.6 "Accounts": managed allowances and credits; and the gifts that wait for a second operator. */
   'ops.billing.accounts': {
     api: 'ops',
-    paths: ['/v1/ops/billing/accounts'],
+    paths: ['/v1/ops/billing/accounts', '/v1/ops/billing/gifts'],
     read: OPS_READ,
     write: OPS_BILLING_MANAGE,
     actAs: 'refused',

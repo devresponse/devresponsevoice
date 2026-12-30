@@ -483,6 +483,12 @@ export const BILLING_CREDITS = {
   LATE_PAYMENT_MS: 86_400_000,
   /** "Staff emails (fair-use limit)": the most an organization sends in 24 hours. */
   FREE_EMAILS_PER_DAY: 200,
+  /**
+   * The most whole credits one operator gives an organization alone, in all its gifts of
+   * GIFT_WINDOW_DAYS together. Past it a second operator approves (section 11, question 11).
+   */
+  GIFT_ALONE_CREDITS: 5_000,
+  GIFT_WINDOW_DAYS: 30,
 } as const;
 
 /** 14.4 "Reconciliation" and 14.8 "Jobs". */
