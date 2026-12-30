@@ -299,7 +299,7 @@ export async function cancelPlan(deps: PaymentDeps, orgId: OrgId): Promise<void>
   const row = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => liveSubscription(db, orgId)));
   if (row === undefined) throw new DomainError('conflict', 'This organization has no paid plan to cancel.');
   if (row.status === 'late') {
-    await askProvider(deps.logger, () => endSubscription(deps, row, 'canceled'));
+    await askProvider(deps.logger, () => endSubscription(deps, row, { reason: 'canceled', refund: null, by: null }));
     return;
   }
   await dropChanges(deps, orgId);

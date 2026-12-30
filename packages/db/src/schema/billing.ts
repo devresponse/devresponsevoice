@@ -586,6 +586,10 @@ export interface BillingSubscriptionsTable {
   promo_redemption_id: string | null;
   discount_payments: number | null;
   extra_price_id: string | null;
+  end_asked_at: Date | null;
+  end_asked_reason: string | null;
+  end_asked_refund: string | null;
+  end_asked_by: string | null;
 }
 
 export interface BillingTextCountsTable {

@@ -69,16 +69,26 @@ export async function savedCustomer(
   const email = await receiptsTo(deps, orgId, by);
   const id = await provider.saveCustomer({ customerId: known, orgId, name, email });
   if (id === known) return id;
-  await withOrg(deps.db, orgId, (tx) =>
-    scoped(tx, (db) =>
-      db
+  return withOrg(deps.db, orgId, (tx) =>
+    scoped(tx, async (db) => {
+      const held = { org_id: orgId, provider: provider.id, mode: provider.mode };
+      // Two first purchases at once each make a customer. The one written first holds the card from now on,
+      // and both go on with it; the other stays empty at the provider.
+      await db
         .insertInto('billing.provider_customers')
-        .values({ org_id: orgId, provider: provider.id, mode: provider.mode, customer_id: id })
-        .onConflict((oc) => oc.columns(['org_id', 'provider', 'mode']).doUpdateSet({ customer_id: id }))
-        .execute(),
-    ),
+        .values({ ...held, customer_id: id })
+        .onConflict((oc) =>
+          oc
+            .columns(['org_id', 'provider', 'mode'])
+            .doUpdateSet({ customer_id: id })
+            .where('billing.provider_customers.customer_id', '=', known ?? ''),
+        )
+        .execute();
+      const saved = await customerRow(db, orgId, provider);
+      if (saved === undefined) throw new Error('unreachable: it was just written');
+      return saved.customer_id;
+    }),
   );
-  return id;
 }
 
 /**

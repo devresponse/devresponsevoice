@@ -301,7 +301,7 @@ export async function paymentsDue(
 export async function paymentsStuck(
   db: Kysely<VoiceDatabase>,
   now: Date,
-): Promise<{ messages: number; terms: number; ends: number; refunds: number; review: number }> {
+): Promise<{ messages: number; terms: number; ends: number; refunds: number; review: number; paid_twice: number }> {
   const before = new Date(now.getTime() - PAYMENTS_OVERDUE_MS);
   return withPlatform(db, (tx) =>
     scoped(tx, async (trx) => {
@@ -347,6 +347,22 @@ export async function paymentsStuck(
             .selectFrom('billing.orders')
             .select((eb) => eb.fn.countAll<string>().as('count'))
             .where('status', '=', 'review'),
+        ),
+        // A second payment of an order that was carried out for the first, and that nobody has paid back.
+        paid_twice: await count(
+          trx
+            .selectFrom('billing.invoices as i')
+            .innerJoin('billing.orders as o', 'o.id', 'i.order_id')
+            .select((eb) => eb.fn.countAll<string>().as('count'))
+            .where('i.status', '=', 'paid')
+            .where('o.status', '=', 'paid')
+            .whereRef('i.charge_id', '<>', 'o.charge_id')
+            .where(
+              sql<boolean>`not exists (select from billing.refunds r where r.invoice_id = i.id and r.status <> 'failed')`,
+            )
+            .where(
+              sql<boolean>`not exists (select from billing.disputes d where d.invoice_id = i.id and d.status = 'lost')`,
+            ),
         ),
       };
     }),

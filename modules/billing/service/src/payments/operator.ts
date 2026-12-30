@@ -11,7 +11,7 @@ import { type InvoiceRow, invoiceView } from './invoices.ts';
 import { changeOrder, type OrderRow, type OrderStatus, orderView, selectOrder } from './orders.ts';
 import type { DisputeStatus } from './paid-credits.ts';
 import { addRefund, leftOf, payBackSoon, type RefundRow, refundView, unusedOffer } from './refunds.ts';
-import { endPlan, liveSubscription, subscriptionAt } from './subscriptions.ts';
+import { endSubscription, liveSubscription, subscriptionAt } from './subscriptions.ts';
 
 /** Where a page went on from: the row's time to the microsecond, as Postgres writes it, and its ID. */
 export type PagePosition = { at: string; id: string };
@@ -267,8 +267,7 @@ export async function endPlanOf(
     await deps.limits.snapshot(tx);
     return scoped(tx, (db) => liveSubscription(db, orgId));
   });
-  if (row === undefined) throw new DomainError('conflict', 'This organization has no paid plan to end.');
-  await askProvider(deps.logger, () =>
-    endPlan(deps, row, { reason: 'operator', refund: input.refund ? input.reason : null, by: input.by }),
-  );
+  const end = { reason: 'operator' as const, refund: input.refund ? input.reason : null, by: input.by };
+  const ended = row !== undefined && (await askProvider(deps.logger, () => endSubscription(deps, row, end)));
+  if (!ended) throw new DomainError('conflict', 'This organization has no paid plan to end.');
 }

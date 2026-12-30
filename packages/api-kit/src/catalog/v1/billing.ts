@@ -216,9 +216,9 @@ export const BillingAutoTopUpSchema = z
     below_credits: Credits.meta({ description: 'It buys when fewer credits than this are left.' }),
     month_max: Money.meta({ description: 'The most it charges in one month of the account, before sales tax.' }),
     month_spent: Money.meta({ description: 'What it charged this month.' }),
-    stopped: z.enum(['card', 'pack', 'plan']).nullable().meta({
+    stopped: z.enum(['card', 'pack', 'refund', 'plan']).nullable().meta({
       description:
-        'Why it is off though nobody switched it off. `card`: refused three times in a row. `pack`: not sold any more. `plan`: the plan it was switched on with has ended.',
+        'Why it is off though nobody switched it off. `card`: refused three times in a row. `pack`: not sold any more. `refund`: credits were paid back, or the bank took a payment back. `plan`: the plan it was switched on with has ended.',
     }),
   })
   .meta({

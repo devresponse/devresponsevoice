@@ -311,8 +311,10 @@ export async function pageAfter(
       if (page === null) continue;
       return page;
     }
-    if (step.do === 'end') await askProvider(deps.logger, () => endSubscription(deps, step.subscription, 'replaced'));
-    else await askProvider(deps.logger, () => closePage(deps, step.order));
+    if (step.do === 'end') {
+      const end = { reason: 'replaced' as const, refund: null, by: null };
+      await askProvider(deps.logger, () => endSubscription(deps, step.subscription, end));
+    } else await askProvider(deps.logger, () => closePage(deps, step.order));
   }
   throw new DomainError('conflict', 'Somebody else is buying for this organization now. Try again in a minute.');
 }
@@ -428,7 +430,23 @@ async function openPage(deps: PaymentDeps, provider: OpenProvider, order: OrderR
   };
   const page = order.kind === 'move' ? await provider.cardPage(ask) : await salePage(deps, provider, order, ask);
   const changed = { checkout_id: page.checkoutId, page_url: page.fields === null ? page.url : null };
-  await withOrg(deps.db, order.org_id, (tx) => scoped(tx, (db) => changeOrder(db, order, changed)));
+  const saved = await withOrg(deps.db, order.org_id, (tx) =>
+    scoped(tx, (db) =>
+      db
+        .updateTable('billing.orders')
+        .set(changed)
+        .where('org_id', '=', order.org_id)
+        .where('id', '=', order.id)
+        .where('status', '=', 'open')
+        .returning('id')
+        .executeTakeFirst(),
+    ),
+  );
+  // Another request replaced the order while the page was made: nobody may pay on it.
+  if (saved === undefined) {
+    await provider.closeCheckout(page.checkoutId);
+    return null;
+  }
   return { order: { ...order, ...changed }, url: page.url, fields: page.fields };
 }
 

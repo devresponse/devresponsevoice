@@ -47,6 +47,19 @@ export type EndReason =
   | 'deleted'
   | 'disputed'
   | 'operator';
+/** Why somebody here ends it: all but what only its provider says, and a move, which ends nothing. */
+export type AskedReason = Exclude<EndReason, 'provider'>;
+/** An end somebody asked for: with `refund` the unused time is paid back for that reason, asked by `by`. */
+export interface AskedEnd {
+  reason: AskedReason;
+  refund: string | null;
+  by: string | null;
+}
+/**
+ * How long an end that was asked for explains one the provider tells us of. A provider repeats its messages
+ * for some days; an end after that is another one.
+ */
+const ASKED_END_MS = 3 * DAY_MS;
 /** These end what is paid for too: the tier and the unused credits of its month go at once. */
 const AT_ONCE: ReadonlySet<EndReason> = new Set(['claim_lost', 'deleted', 'disputed', 'operator']);
 
@@ -263,61 +276,96 @@ const ON_FREE: AccountChange = {
   free_until: null,
 };
 
-/** What else happens in the transaction that ends a subscription: the refunds of its unused time. */
-export type AlongWithEnd = (tx: OrgTransaction, row: SubscriptionRow, now: Date) => Promise<void>;
+/** What was asked for, when that was lately enough to be why it ends now. */
+function askedEnd(row: SubscriptionRow, now: Date): AskedEnd | null {
+  const { end_asked_at: at, end_asked_reason: reason } = row;
+  if (at === null || reason === null || now.getTime() - at.getTime() > ASKED_END_MS) return null;
+  return { reason: reason as AskedReason, refund: row.end_asked_refund, by: row.end_asked_by };
+}
+
+/**
+ * Writes down why it ends and what goes back, before the provider is asked: its message of the end can come
+ * before its answer, and the answer can be lost. Answers false when it has ended already.
+ */
+async function askEnd(deps: PaymentDeps, tx: OrgTransaction, id: string, end: AskedEnd): Promise<boolean> {
+  const { now } = await deps.limits.snapshot(tx, { lock: true });
+  return scoped(tx, async (db) => {
+    const row = await subscriptionById(db, tx.orgId, id);
+    if (row === undefined || row.status === 'ended') return false;
+    await changeSubscription(db, row, {
+      end_asked_at: now,
+      end_asked_reason: end.reason,
+      end_asked_refund: end.refund,
+      end_asked_by: end.by,
+      // Asked again in a minute, when neither an answer nor a message comes. One of ours has nobody to ask.
+      ...(row.provider_subscription_id === null ? {} : { next_look_at: new Date(now.getTime() + 60_000) }),
+    });
+    return true;
+  });
+}
 
 /**
  * Ends the subscription in our books, once the provider has ended it, or with `owed` before that: then the
- * job goes on telling the provider. What is paid for stays until its
- * end, unless the reason ends that too; an account with a late payment, or whose paid time is over, is on
- * Free from now.
+ * job goes on telling the provider. `otherwise` is why, when nobody here asked for it (`askEnd`). What is
+ * paid for stays until its end, unless the reason ends that too; an account with a late payment, or whose
+ * paid time is over, is on Free from now. Answers the refunds it wrote, or null when it had ended before.
  */
 export async function finishSubscription(
   { limits }: Pick<PaymentDeps, 'limits'>,
   tx: OrgTransaction,
   id: string,
-  reason: EndReason,
-  { along, owed = false }: { along?: AlongWithEnd | undefined; owed?: boolean } = {},
-): Promise<boolean> {
+  otherwise: EndReason,
+  { owed = false }: { owed?: boolean } = {},
+): Promise<string[] | null> {
   const before = await limits.snapshot(tx, { lock: true });
   const { account, now } = before;
   const ended = await scoped(tx, async (db) => {
     const row = await subscriptionById(db, tx.orgId, id);
-    if (row === undefined || row.status === 'ended') return false;
+    if (row === undefined || row.status === 'ended') return null;
+    const asked = askedEnd(row, now);
+    const reason = asked?.reason ?? (row.cancel_at_end && otherwise === 'provider' ? 'canceled' : otherwise);
     await changeSubscription(db, row, {
       status: 'ended',
       ended_at: now,
-      end_reason: row.cancel_at_end && reason === 'provider' ? 'canceled' : reason,
+      end_reason: reason,
       next_price_id: null,
       next_extra_numbers: null,
       next_look_at: owed ? now : null,
     });
-    await along?.(tx, row, now);
-    if (account.state !== 'active' && account.state !== 'canceled' && account.state !== 'past_due') return true;
-    const runsOn =
-      !AT_ONCE.has(reason) && account.state !== 'past_due' && account.paidThrough !== null && account.paidThrough > now;
+    const refunds =
+      asked === null || asked.refund === null
+        ? []
+        : await refundUnusedTime(tx, row, { reason: asked.refund, by: asked.by, now });
+    const atOnce = AT_ONCE.has(reason);
+    if (account.state !== 'active' && account.state !== 'canceled' && account.state !== 'past_due') {
+      return { refunds, atOnce };
+    }
+    const runsOn = !atOnce && account.state !== 'past_due' && account.paidThrough !== null && account.paidThrough > now;
     await changeAccount(db, tx.orgId, runsOn ? { state: 'canceled' } : ON_FREE);
-    return true;
+    return { refunds, atOnce };
   });
-  if (!ended) return false;
+  if (ended === null) return null;
   const { state } = (await limits.snapshot(tx, { lock: true })).account;
   if (state !== account.state) {
-    await settleMonth(limits, tx, before, state === 'free' ? 'plan_ended' : 'plan_canceled', AT_ONCE.has(reason));
+    await settleMonth(limits, tx, before, state === 'free' ? 'plan_ended' : 'plan_canceled', ended.atOnce);
   }
-  return true;
+  return ended.refunds;
 }
 
-/** Ends it at the provider now, or our own renewing of it, giving up what it owes, and then in our books. */
-export async function endSubscription(
-  deps: PaymentDeps,
-  row: SubscriptionRow,
-  reason: EndReason,
-  along?: AlongWithEnd,
-): Promise<void> {
+/**
+ * Ends it now, whatever is paid for: at the provider, or our own renewing of it, giving up what it owes, and
+ * then in our books. Answers false when it had ended already.
+ */
+export async function endSubscription(deps: PaymentDeps, row: SubscriptionRow, end: AskedEnd): Promise<boolean> {
+  if (!(await withOrg(deps.db, row.org_id, (tx) => askEnd(deps, tx, row.id, end)))) return false;
   let owed = false;
   if (row.provider_subscription_id === null) await dropRenewal(deps, row);
   else owed = !(await endAtProvider(deps, row, row.provider_subscription_id));
-  await withOrg(deps.db, row.org_id, (tx) => finishSubscription(deps, tx, row.id, reason, { along, owed }));
+  const refunds = await withOrg(deps.db, row.org_id, (tx) =>
+    finishSubscription(deps, tx, row.id, end.reason, { owed }),
+  );
+  for (const id of refunds ?? []) await payBackSoon(deps, row.org_id, id);
+  return true;
 }
 
 /** False when it couldn't be asked, at a provider we are leaving: that keeps nobody on a plan they ended. */
@@ -522,11 +570,12 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
   });
   if (row !== undefined) {
     if (lost !== undefined) {
-      await endPlan(deps, row, { reason: 'claim_lost', refund: 'The business left this organization', by: null });
+      const refund = 'The business left this organization';
+      await endSubscription(deps, row, { reason: 'claim_lost', refund, by: null });
       return 'ended';
     }
     if (org.kit_status === 'deleted') {
-      await endSubscription(deps, row, 'deleted');
+      await endSubscription(deps, row, { reason: 'deleted', refund: null, by: null });
       return 'ended';
     }
     const unpaid =
@@ -534,7 +583,7 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
     const ranOut = account.state === 'canceled' && account.paidThrough !== null && account.paidThrough <= now;
     if (unpaid || ranOut) {
       // Also when the provider was told to end it by itself: one that never heard so would charge again.
-      await endSubscription(deps, row, unpaid ? 'unpaid' : 'canceled');
+      await endSubscription(deps, row, { reason: unpaid ? 'unpaid' : 'canceled', refund: null, by: null });
       return 'ended';
     }
     const pause = isSuspended(org) && !row.cancel_at_end;
@@ -594,18 +643,4 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
     );
     return isNew ? 'reminded' : 'nothing';
   });
-}
-
-/** Ends the plan now, whatever is paid for, and with `refund` pays the unused time back, with that reason. */
-export async function endPlan(
-  deps: PaymentDeps,
-  row: SubscriptionRow,
-  how: { reason: EndReason; refund: string | null; by: string | null },
-): Promise<void> {
-  const refunds: string[] = [];
-  await endSubscription(deps, row, how.reason, async (tx, ended, now) => {
-    if (how.refund === null) return;
-    refunds.push(...(await refundUnusedTime(tx, ended, { reason: how.refund, by: how.by, now })));
-  });
-  for (const id of refunds) await payBackSoon(deps, row.org_id, id);
 }
