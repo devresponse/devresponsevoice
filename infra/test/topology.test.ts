@@ -1,12 +1,22 @@
 // Card W1-INFRA's done check, as far as it holds without Railway: "a merge deploys to staging and
 // never to production" (9.3), the parser's isolation (7.7), the drain (9.3) and no secret in the file.
+import { readFileSync } from 'node:fs';
 import { DELETION_AND_BACKUPS, PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
 import { type DiscoveredEnv, defineEnv, discoverEnv, ROLES, readsEnv } from '@devresponse/voice-core';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
 import { z } from 'zod';
 import program, { CHAT_DOMAINS, EDGE_DOMAINS } from '../railway/project.ts';
-import { APP_SERVICES, appImageFor, PLATFORM_VARIABLES, postgresSourceFor, serviceVariables } from '../src/topology.ts';
+import {
+  APP_SERVICES,
+  appImageFor,
+  connectionBudget,
+  MAX_CONNECTIONS,
+  PLATFORM_VARIABLES,
+  postgresSourceFor,
+  SPARE_CONNECTIONS,
+  serviceVariables,
+} from '../src/topology.ts';
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
 const DIGEST = `ghcr.io/devresponse/devresponsevoice@sha256:${'ab'.repeat(32)}`;
@@ -92,6 +102,21 @@ describe('deploys (9.3, Q3)', () => {
 
   it('refuses an environment Voice does not have', async () => {
     await expect(definition('pr-12')).rejects.toThrow(/two environments/);
+  });
+});
+
+describe('connections', () => {
+  it('fits every copy twice, as in a deploy, in what Postgres accepts', async () => {
+    const declared = await discoverEnv();
+    const byDefault = (name: string): number =>
+      Number(declared.find((d) => name in d.declaration.vars)?.declaration.vars[name]?.parse(undefined));
+    const database = byDefault('DATABASE_POOL_MAX');
+    const jobs = byDefault('JOBS_POOL_MAX');
+    const budget = connectionBudget(APP_SERVICES, { database, jobs });
+    expect(budget).toBe(2 * (2 * 15 + 2 * 16 + 2 * 8));
+    expect(budget).toBeLessThanOrEqual(MAX_CONNECTIONS - SPARE_CONNECTIONS);
+    const entrypoint = readFileSync(new URL('../postgres/voice-entrypoint.sh', import.meta.url), 'utf8');
+    expect(entrypoint).toContain(`max_connections=\${VOICE_MAX_CONNECTIONS:-${MAX_CONNECTIONS}}`);
   });
 });
 

@@ -23,6 +23,7 @@ import {
   currentModule,
   DB_ROLES,
   dbEnv,
+  directUrl,
   inModule,
   type Notifications,
   type NotificationsHandle,
@@ -141,7 +142,7 @@ export interface StartJobsOptions {
   /** Where `job.dead` goes (W1-EVT). Required with `work`. */
   events?: EventSink<PlatformTransaction>;
   logger: Logger;
-  /** pg-boss's database. Default: DATABASE_URL (packages/db). */
+  /** pg-boss's database. Default: packages/db `directUrl`. */
   connectionString?: string;
   /** Default: JOBS_POOL_MAX. */
   poolMax?: number;
@@ -230,7 +231,9 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
   const logger = options.logger.child({ component: 'jobs' });
 
   const boss = new PgBoss({
-    connectionString: options.connectionString ?? dbEnv.read().DATABASE_URL,
+    // Never through PgBouncer: pg-boss needs its startup role and its advisory locks.
+    connectionString: options.connectionString ?? directUrl(dbEnv.read()),
+    connectionTimeoutMillis: options.connectionString === undefined ? dbEnv.read().DATABASE_POOL_WAIT_MS : 5_000,
     schema: JOBS_SCHEMA,
     // A startup parameter, like the service pool's voice_none: every connection is voice_jobs_owner
     // from its first query.

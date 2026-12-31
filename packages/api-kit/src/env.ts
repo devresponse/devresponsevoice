@@ -48,7 +48,7 @@ export const env = defineEnv({
       .refine(secureOrLocal, 'an https URL, or http on this computer only (localhost): vendors send webhooks to it')
       .refine(isOrigin, 'an origin only, such as https://voice.example.com, with no path or trailing slash')
       .optional(),
-    /** Requests one token source may make per minute, per edge copy (QUESTIONS.md Q1). */
+    /** Requests one token source may make per minute, over every copy (QUESTIONS.md Q1). */
     API_RATE_LIMIT_PER_MINUTE: intVar({ min: 1, default: DEFAULT_RATE_LIMIT.limit }),
     /** How long a POST's first answer is kept for its Idempotency-Key (QUESTIONS.md Q2). */
     API_IDEMPOTENCY_WINDOW_SECONDS: intVar({ min: 1, default: DEFAULT_IDEMPOTENCY_WINDOW_MS / 1000 }),

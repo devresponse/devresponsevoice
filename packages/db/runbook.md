@@ -36,6 +36,24 @@ A write in `withOrg` named another organization's `org_id`. It is the caller's b
 
 Check which transaction and module it runs in. Outside `withOrg`, or in another organization's, `voice_<module>` sees nothing; a `DELETE` or `UPDATE` there reports 0 rows rather than an error (design 7.7 step 3: compare with a count taken first).
 
+## "timeout exceeded when trying to connect", or the API answers 503 "Voice is busy"
+
+Every connection of this process's pool stayed busy for `DATABASE_POOL_WAIT_MS` (5 seconds), or Postgres took that long to accept a new one. Nothing ran, so the work may be tried again: the API answers 503 with `Retry-After`, and a job is retried. Look at what holds the connections: `SELECT pid, application_name, state, now() - xact_start AS open_for, left(query, 80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start`. A transaction that hangs gives its connection back by itself: a statement is cancelled after 30 seconds on the edge and the chat and 10 minutes on the runner, and a transaction that does nothing is ended after 1 and 5 minutes. If the work is real, the pool is too small for it (infra runbook, "Connections").
+
+## Behind PgBouncer
+
+Not needed until the copies' pools no longer fit in Postgres (infra runbook, "Connections"). PgBouncer in **transaction mode** lends a connection for one transaction, so it suits `withOrg` and `withPlatform`, which set everything they need inside the transaction. It can't carry LISTEN (notifications are lost with no error), session advisory locks, or a role asked for at the start of a connection. So the jobs, LISTEN and the migrations go around it.
+
+1. Make the app login, on a direct connection as the tables' owner: `DATABASE_URL=<owner, direct> APP_LOGIN=voice_app APP_LOGIN_PASSWORD=<password> bun src/cli.ts migrate`. It also makes `voice_none` the login's default role in this database, which stands in for the startup role.
+2. Run PgBouncer 1.26.2 or later with `pool_mode = transaction`, logging in to Postgres as `voice_app` and never as the owner. Leave `options` out of `ignore_startup_parameters`: Voice sends none through PgBouncer, and a client that does should be refused.
+3. On the edge, the runner and the chat set `DATABASE_URL` to PgBouncer and `DATABASE_DIRECT_URL` to Postgres itself, both as `voice_app`, and `DATABASE_MIGRATE_URL` to Postgres itself as the owner, for the pre-deploy command.
+
+Setting `DATABASE_DIRECT_URL` is what tells the service that `DATABASE_URL` is pooled.
+
+## A role exits at start with "the database pool runs as …, not voice_none"
+
+A query outside a transaction would run with that login's own rights instead of being refused, so the service doesn't start. `DATABASE_URL` goes through PgBouncer as a login without the default role: the owner, or an app login made by hand. Use the login step 1 above makes. If the login was made by somebody else, run as them: `ALTER ROLE voice_app IN DATABASE voice SET role = 'voice_none'`.
+
 ## Test databases left behind
 
 A test run that was killed may leave `voice_test_<hex>` databases. Drop them on a test server only: `SELECT 'DROP DATABASE ' || datname || ' WITH (FORCE);' FROM pg_database WHERE datname LIKE 'voice\_test\_%';`.

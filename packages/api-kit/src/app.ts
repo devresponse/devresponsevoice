@@ -264,6 +264,7 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
     idempotency({
       store: options.idempotency?.store ?? new MemoryIdempotencyStore(),
       windowMs: options.idempotency?.windowMs ?? DEFAULT_IDEMPOTENCY_WINDOW_MS,
+      logger,
       now: () => now().getTime(),
     }),
   );

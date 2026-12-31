@@ -8,6 +8,7 @@
 // connection outside the pool (QUESTIONS.md Q8). Without one, the hub works on polling alone.
 
 import {
+  DomainError,
   EVENT_CATALOG,
   EVENT_DELIVERY,
   type EventEnvelope,
@@ -95,6 +96,7 @@ interface Subscriber {
   position: StreamPosition;
   listener: HubListener;
   open: boolean;
+  onStop: () => void;
   /** Set when opened with Last-Event-ID: the horizon then, below which every row is a replay. */
   replayUntil?: StreamPosition;
 }
@@ -127,10 +129,17 @@ export class EventHub {
 
   /**
    * Opens a stream: from just after `lastEventId` when given (10.9 "Reconnect"), else from now. The
-   * resume point is read in the stream's own scope: as the organization for its stream.
+   * resume point is read in the stream's own scope: as the organization for its stream. `onStop` is
+   * called once if the hub stops while the stream is open. `unavailable` once the hub has stopped: the
+   * server is closing, and another copy takes the stream.
    */
-  async open(scope: StreamScope, lastEventId: EventId | undefined, listener: HubListener): Promise<HubSubscription> {
-    if (this.#stopped) throw new Error('the event hub has stopped');
+  async open(
+    scope: StreamScope,
+    lastEventId: EventId | undefined,
+    listener: HubListener,
+    onStop: () => void = () => {},
+  ): Promise<HubSubscription> {
+    this.#assertRunning();
     const start = (tx: Parameters<typeof asWebhooks>[0]) =>
       asWebhooks(tx, async (trx): Promise<{ position: StreamPosition; replayUntil?: StreamPosition }> => {
         const horizon = await horizonPosition(trx);
@@ -139,11 +148,13 @@ export class EventHub {
       });
     const { position, replayUntil } =
       scope.kind === 'org' ? await withOrg(this.#db, scope.orgId, start) : await withPlatform(this.#db, start);
+    this.#assertRunning();
     const subscriber: Subscriber = {
       scope,
       position,
       listener,
       open: true,
+      onStop,
       ...(replayUntil === undefined ? {} : { replayUntil }),
     };
     this.#subscribers.add(subscriber);
@@ -169,12 +180,20 @@ export class EventHub {
     while (this.#polling !== undefined) await this.#polling;
   }
 
-  /** Stops polling and listening, and drops every stream. */
+  /** Stops polling and listening, and ends every stream. */
   stop(): void {
     this.#stopped = true;
-    for (const subscriber of this.#subscribers) subscriber.open = false;
+    const subscribers = [...this.#subscribers];
     this.#subscribers.clear();
     this.#idle();
+    for (const subscriber of subscribers) {
+      subscriber.open = false;
+      subscriber.onStop();
+    }
+  }
+
+  #assertRunning(): void {
+    if (this.#stopped) throw new DomainError('unavailable', 'This copy of the server is stopping; connect again.');
   }
 
   #drop(subscriber: Subscriber): void {

@@ -15,11 +15,14 @@ export interface StartOptions {
   host?: string;
   /** What to serve; defaults to the role's /healthz-only app. The edge passes the API app. */
   fetch?: (request: Request) => Response | Promise<Response>;
+  /** Default: CLOSE_DEADLINE_MS. */
+  closeDeadlineMs?: number;
 }
 
 export interface RunningServer {
   role: Role;
   port: number;
+  /** Has clients move to another copy, lets the requests that run finish within the deadline, then resolves. */
   close(): Promise<void>;
 }
 
@@ -29,9 +32,25 @@ export interface RunningServer {
  */
 export const IDLE_TIMEOUT_MS = EVENT_DELIVERY.STREAM_HEARTBEAT_MS * 2;
 
+/** How long requests may still run once the server closes, before they are cut off. */
+export const CLOSE_DEADLINE_MS = 20_000;
+/**
+ * How long a closing server still answers, each time with `Connection: close`, before it takes no new
+ * connection. A client that keeps connections open then drops them itself; closed under it, its next
+ * request would be lost.
+ */
+export const GOODBYE_MS = 1_000;
+/** How often a closing server looks for connections whose last request ended: Bun closes them only when asked. */
+const CLOSE_IDLE_EVERY_MS = 100;
+
 export function startServer(options: StartOptions): Promise<RunningServer> {
   const fetch = options.fetch ?? buildHealthOnlyApp(options.role).fetch;
-  const server = createServer(getRequestListener(fetch));
+  const answer = getRequestListener(fetch);
+  let closing = false;
+  const server = createServer((request, response) => {
+    if (closing) response.setHeader('connection', 'close');
+    return answer(request, response);
+  });
   server.keepAliveTimeout = IDLE_TIMEOUT_MS;
   server.timeout = 0;
   return new Promise((resolvePromise, reject) => {
@@ -43,8 +62,21 @@ export function startServer(options: StartOptions): Promise<RunningServer> {
         port,
         close: () =>
           new Promise<void>((done, fail) => {
-            server.close((error) => (error ? fail(error) : done()));
-            server.closeAllConnections();
+            closing = true;
+            const deadline = setTimeout(
+              () => server.closeAllConnections(),
+              options.closeDeadlineMs ?? CLOSE_DEADLINE_MS,
+            );
+            setTimeout(() => {
+              const idle = setInterval(() => server.closeIdleConnections(), CLOSE_IDLE_EVERY_MS);
+              server.close((error) => {
+                clearInterval(idle);
+                clearTimeout(deadline);
+                if (error) fail(error);
+                else done();
+              });
+              server.closeIdleConnections();
+            }, GOODBYE_MS);
           }),
       });
     });

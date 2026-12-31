@@ -68,7 +68,7 @@ routes.openapi(openQrCode, async (c) => {
       header: runtime.addressHeader,
     });
   }
-  const hit = await runtime.counters.hit(`qr.scan:${address}`, SCAN_LIMIT.windowMs, now.getTime());
+  const hit = await runtime.counters.hit(`qr.scan:${address}`, SCAN_LIMIT.windowMs, now.getTime(), SCAN_LIMIT.limit);
   if (hit.count > SCAN_LIMIT.limit) {
     const seconds = Math.max(1, Math.ceil((hit.resetAt - now.getTime()) / 1000));
     return page(c, 'busy', { 'retry-after': String(seconds) }) as never;

@@ -7,9 +7,13 @@
 // path, so two credentials can't see each other's answers. Server errors (5xx) are not kept, so a
 // client can retry them; nor is a refusal for want of a tier (`plan_required`), which a purchase ends.
 // The design gives no window: the default is in QUESTIONS.md Q2.
+//
+// An answer may hold a secret shown once, such as a new webhook's signing secret, and the server's store
+// is a table. So the body is sealed before it is kept, with a key made from what names the request, the
+// Idempotency-Key included. The store sees only a hash of that, and can't open what it keeps.
 
-import { createHash } from 'node:crypto';
-import { problemStatus } from '@devresponse/voice-core';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { type Logger, problemStatus } from '@devresponse/voice-core';
 import type { MiddlewareHandler } from 'hono';
 import type { ApiEnv } from './context.ts';
 import { ApiProblem, fieldError } from './problem.ts';
@@ -29,13 +33,20 @@ export interface StoredResponse {
   body: string;
 }
 
+/**
+ * How long a request may hold its key before a retry may run instead, for a copy that died with it: as
+ * long as the hosting platform lets a request go without an answer (5 minutes on Railway).
+ */
+export const IDEMPOTENCY_CLAIM_MS = 300_000;
+
 export type IdempotencyBegin =
-  | { state: 'new' }
+  /** This request runs. `claim` names the run: `complete` and `abandon` do nothing for any other. */
+  | { state: 'new'; claim: string }
   | { state: 'in_progress' }
   | { state: 'mismatch' }
   | { state: 'done'; response: StoredResponse };
 
-/** Keeps first answers by key. The default is one edge copy's memory (QUESTIONS.md Q2). */
+/** Keeps first answers by key. The server's is shared by every copy (shared-stores.ts; QUESTIONS.md Q2). */
 export interface IdempotencyStore {
   /** Claims the key for this request's fingerprint, or says what happened to it before. */
   begin(
@@ -44,13 +55,14 @@ export interface IdempotencyStore {
     nowMs: number,
     windowMs: number,
   ): Promise<IdempotencyBegin> | IdempotencyBegin;
-  complete(key: string, response: StoredResponse): Promise<void> | void;
+  complete(key: string, claim: string, response: StoredResponse): Promise<void> | void;
   /** Releases the key after an answer that isn't kept (a 5xx or a thrown error), so a retry runs again. */
-  abandon(key: string): Promise<void> | void;
+  abandon(key: string, claim: string): Promise<void> | void;
 }
 
 interface Entry {
   fingerprint: string;
+  claim: string;
   expiresAt: number;
   response: StoredResponse | null;
 }
@@ -62,21 +74,22 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     for (const [k, entry] of this.#entries) if (entry.expiresAt <= nowMs) this.#entries.delete(k);
     const entry = this.#entries.get(key);
     if (entry === undefined) {
-      this.#entries.set(key, { fingerprint, expiresAt: nowMs + windowMs, response: null });
-      return { state: 'new' };
+      const claim = randomUUID();
+      this.#entries.set(key, { fingerprint, claim, expiresAt: nowMs + windowMs, response: null });
+      return { state: 'new', claim };
     }
     if (entry.fingerprint !== fingerprint) return { state: 'mismatch' };
     if (entry.response === null) return { state: 'in_progress' };
     return { state: 'done', response: entry.response };
   }
 
-  complete(key: string, response: StoredResponse): void {
+  complete(key: string, claim: string, response: StoredResponse): void {
     const entry = this.#entries.get(key);
-    if (entry !== undefined) entry.response = response;
+    if (entry?.claim === claim) entry.response = response;
   }
 
-  abandon(key: string): void {
-    this.#entries.delete(key);
+  abandon(key: string, claim: string): void {
+    if (this.#entries.get(key)?.claim === claim) this.#entries.delete(key);
   }
 }
 
@@ -93,10 +106,31 @@ function sha256(text: string): string {
   return createHash('sha256').update(text).digest('base64url');
 }
 
+const NONCE_BYTES = 12;
+const TAG_BYTES = 16;
+
+function answerKey(scope: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', scope, '', 'voice idempotency answer', 32));
+}
+
+function sealBody(scope: string, body: string): string {
+  const nonce = randomBytes(NONCE_BYTES);
+  const cipher = createCipheriv('aes-256-gcm', answerKey(scope), nonce);
+  return Buffer.concat([nonce, cipher.update(body, 'utf8'), cipher.final(), cipher.getAuthTag()]).toString('base64');
+}
+
+function openBody(scope: string, sealed: string): string {
+  const bytes = Buffer.from(sealed, 'base64');
+  const decipher = createDecipheriv('aes-256-gcm', answerKey(scope), bytes.subarray(0, NONCE_BYTES));
+  decipher.setAuthTag(bytes.subarray(-TAG_BYTES));
+  return Buffer.concat([decipher.update(bytes.subarray(NONCE_BYTES, -TAG_BYTES)), decipher.final()]).toString('utf8');
+}
+
 /** Runs after `authorize`, on POST only. */
 export function idempotency(options: {
   store: IdempotencyStore;
   windowMs: number;
+  logger: Logger;
   now?: () => number;
 }): MiddlewareHandler<ApiEnv> {
   const now = options.now ?? Date.now;
@@ -127,7 +161,8 @@ export function idempotency(options: {
           headers: { 'retry-after': '1' },
         });
       case 'done': {
-        const { status, headers, body } = begun.response;
+        const { status, headers } = begun.response;
+        const body = openBody(scope, begun.response.body);
         return new Response(status === 204 || status === 304 ? null : body, {
           status,
           headers: { ...headers, [IDEMPOTENT_REPLAYED_HEADER.toLowerCase()]: 'true' },
@@ -136,20 +171,34 @@ export function idempotency(options: {
       case 'new':
         break;
     }
+    const { claim } = begun;
+    // The request has run by the time either is called, so its answer stands even if the store fails:
+    // the key then stays claimed, and a retry within IDEMPOTENCY_CLAIM_MS is refused, not run again.
+    const settle = async (what: string, step: () => Promise<void> | void): Promise<void> => {
+      try {
+        await step();
+      } catch (error) {
+        options.logger.error(`idempotency: ${what} failed`, {
+          path: c.req.path,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    const abandon = () => settle('letting the key go', () => options.store.abandon(storeKey, claim));
     try {
       await next();
     } catch (error) {
-      await options.store.abandon(storeKey);
+      await abandon();
       throw error;
     }
     const res = c.res;
     if (res.status >= 500) {
-      await options.store.abandon(storeKey);
+      await abandon();
       return;
     }
     const body = await res.clone().text();
     if (res.status === problemStatus('plan_required') && problemCode(body) === 'plan_required') {
-      await options.store.abandon(storeKey);
+      await abandon();
       return;
     }
     const headers: Record<string, string> = {};
@@ -157,6 +206,8 @@ export function idempotency(options: {
       const value = res.headers.get(name);
       if (value !== null) headers[name] = value;
     }
-    await options.store.complete(storeKey, { status: res.status, headers, body });
+    await settle('keeping the answer', () =>
+      options.store.complete(storeKey, claim, { status: res.status, headers, body: sealBody(scope, body) }),
+    );
   };
 }

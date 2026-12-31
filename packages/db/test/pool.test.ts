@@ -6,7 +6,7 @@ import { createLogger } from '@devresponse/voice-core';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import pg from 'pg';
-import { createDatabase, IDLE_CONNECTION_LOST } from '../src/database.ts';
+import { assertFailsClosed, createDatabase, IDLE_CONNECTION_LOST, isDatabaseBusy } from '../src/database.ts';
 import { platformDb, withPlatform } from '../src/transactions.ts';
 import { useTestDatabase } from './harness.ts';
 
@@ -65,6 +65,80 @@ describe('the pool', () => {
       expect(second).not.toBe(first);
     } finally {
       await db.destroy();
+    }
+  });
+
+  it('fails work that waits too long for a connection, before it ran', async () => {
+    const db = createDatabase({ connectionString: database.url, max: 2, waitMs: 200 });
+    try {
+      let release = (): void => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const busy = [1, 2].map(() => withPlatform(db, () => held));
+      let ran = false;
+      const waiting = withPlatform(db, async () => {
+        ran = true;
+      });
+      const error = await waiting.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      expect(isDatabaseBusy(error)).toBe(true);
+      expect(ran).toBe(false);
+      release();
+      await Promise.all(busy);
+      await withPlatform(db, async () => undefined);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  // An unhandled 'error' event ends the process, so without the pool's listener this whole file fails.
+  it('outlives a connection Postgres drops inside a transaction, between two queries', async () => {
+    const db = createDatabase({ connectionString: database.url, max: 2, limits: { statementMs: 0, idleMs: 200 } });
+    try {
+      await expect(
+        withPlatform(db, async (tx) => {
+          await sql`select 1`.execute(platformDb(tx));
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          await sql`select 2`.execute(platformDb(tx));
+        }),
+      ).rejects.toThrow();
+      const after = await withPlatform(db, (tx) => sql<{ n: number }>`select 3 as n`.execute(platformDb(tx)));
+      expect(after.rows).toEqual([{ n: 3 }]);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('holds each transaction to its limits, and only in it', async () => {
+    const db = createDatabase({ connectionString: database.url, max: 2, limits: { statementMs: 100, idleMs: 7_000 } });
+    const settings = sql<{ statement: string; idle: string }>`select current_setting('statement_timeout') as statement,
+      current_setting('idle_in_transaction_session_timeout') as idle`;
+    try {
+      const inside = await withPlatform(db, (tx) => settings.execute(platformDb(tx)));
+      expect(inside.rows).toEqual([{ statement: '100ms', idle: '7s' }]);
+      expect((await settings.execute(db)).rows).toEqual([{ statement: '0', idle: '0' }]);
+      await expect(withPlatform(db, (tx) => sql`select pg_sleep(5)`.execute(platformDb(tx)))).rejects.toThrow(
+        /statement timeout/,
+      );
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  it('refuses to start on a pool whose stray queries would run as anyone but voice_none', async () => {
+    const direct = createDatabase({ connectionString: database.url, max: 2 });
+    // As behind PgBouncer, which takes no startup role: the login's own default must give it.
+    const pooled = createDatabase({ connectionString: database.url, max: 2, pooled: true });
+    const owner = createDatabase({ connectionString: database.adminUrl, max: 2, pooled: true });
+    try {
+      await assertFailsClosed(direct);
+      await assertFailsClosed(pooled);
+      await expect(assertFailsClosed(owner)).rejects.toThrow(/not voice_none/);
+    } finally {
+      await Promise.all([direct.destroy(), pooled.destroy(), owner.destroy()]);
     }
   });
 });

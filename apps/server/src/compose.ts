@@ -50,7 +50,7 @@ import {
   type OrgCredentials,
   watchCredentialChanges,
 } from '@devresponse/voice-credentials';
-import { createDatabase, createNotifications, withOrg } from '@devresponse/voice-db';
+import { assertFailsClosed, createDatabase, createNotifications, dbEnv, withOrg } from '@devresponse/voice-db';
 import { createEmailService } from '@devresponse/voice-email-service';
 import { createOrgEventSink, createPlatformEventSink, stopEventHub } from '@devresponse/voice-events';
 import { createFailoverServices } from '@devresponse/voice-failover';
@@ -94,6 +94,11 @@ import { currentRuntime } from './role.ts';
 
 /** How long after the caller's message a callback may first be dialled: 900 s (contracts QUESTIONS.md Q111). */
 const CALLBACK_DELAY_SECONDS = 900;
+
+/** The longest one statement may run: a request's caller has given up by then, a job's nightly purge has not. */
+const STATEMENT_TIMEOUT_MS = { edge: 30_000, chat: 30_000, runner: 600_000 } as const;
+/** The longest a transaction may sit between two statements before Postgres takes its connection and locks back. */
+const IDLE_IN_TRANSACTION_MS = { edge: 60_000, chat: 60_000, runner: 300_000 } as const;
 
 export interface ComposeOptions {
   role: 'edge' | 'runner' | 'chat';
@@ -143,6 +148,8 @@ export interface ComposedServices {
    * when the database can't be reached.
    */
   start(): Promise<void>;
+  /** Ends the open event streams, whose clients then open them again on another copy. Before the server closes. */
+  endStreams(): void;
   /** Stops what `start` started and closes the database connections. Call it once, after the server and the runner stop. */
   stop(): Promise<void>;
 }
@@ -152,7 +159,13 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   const { role, logger } = options;
   const now = options.now ?? (() => new Date());
   const connection = options.connectionString === undefined ? {} : { connectionString: options.connectionString };
-  const db = createDatabase({ ...connection, applicationName: `voice-${role}`, logger });
+  const statementMs = options.connectionString === undefined ? dbEnv.read().DATABASE_STATEMENT_TIMEOUT_MS : undefined;
+  const db = createDatabase({
+    ...connection,
+    applicationName: `voice-${role}`,
+    logger,
+    limits: { statementMs: statementMs ?? STATEMENT_TIMEOUT_MS[role], idleMs: IDLE_IN_TRANSACTION_MS[role] },
+  });
   const notifications = createNotifications({ ...connection, applicationName: `voice-${role}-listen`, logger });
 
   // W1-CRED's resolver, built below once W1-FAIL's breakers exist.
@@ -323,6 +336,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
     async start() {
       if (started) throw new Error('composeServices: start() is called once');
       started = true;
+      await assertFailsClosed(db);
       if (observability) telemetry = startTelemetry({ role, version: options.version, logger, db });
       await lookup.start();
       jobs = await startJobs({
@@ -347,6 +361,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
       // Every runner copy starts one; a lease keeps the work to one copy at a time.
       if (observability && role === 'runner') evaluator = startEvaluator({ services });
     },
+    endStreams: () => stopEventHub(services),
     async stop() {
       if (evaluator !== undefined) await settle('evaluator', () => (evaluator as Evaluator).stop(), logger);
       stopEventHub(services);

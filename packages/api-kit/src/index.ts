@@ -27,4 +27,5 @@ export * from './rate-limit.ts';
 export * from './route.ts';
 export * from './sealed-secret.ts';
 export * from './services.ts';
+export * from './shared-stores.ts';
 export * from './signed-url.ts';

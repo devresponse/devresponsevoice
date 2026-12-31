@@ -141,6 +141,35 @@ export const APP_SERVICES: readonly AppService[] = [
   },
 ];
 
+/** What Postgres accepts: the default of VOICE_MAX_CONNECTIONS in infra/postgres/voice-entrypoint.sh. */
+export const MAX_CONNECTIONS = 200;
+/** Kept out of the services' reach: 3 for superusers, and room for migrations, the backup loop and a person. */
+export const SPARE_CONNECTIONS = 20;
+
+/**
+ * The most connections the app services can hold at once, twice their copies': a deploy runs the old ones
+ * beside the new, the runner's for up to its whole drain. `pools` gives a role's pool sizes, its
+ * defaults unless the service sets its own; `listens` its LISTEN connections. infra/test/topology.test.ts
+ * holds the total to MAX_CONNECTIONS less SPARE_CONNECTIONS.
+ */
+export function connectionBudget(
+  services: readonly Pick<AppService, 'role' | 'replicas' | 'variables'>[],
+  defaults: { database: number; jobs: number },
+): number {
+  let total = 0;
+  for (const { role, replicas, variables } of services) {
+    if (role === 'parser') continue;
+    const size = (name: string, fallback: number): number => {
+      const value = variables[name];
+      return typeof value === 'object' ? Number(value.literal) : fallback;
+    };
+    // The runner's jobs listen on a connection of their own (packages/jobs `wakeOn`).
+    const listens = role === 'runner' ? 2 : 1;
+    total += replicas * (size('DATABASE_POOL_MAX', defaults.database) + size('JOBS_POOL_MAX', defaults.jobs) + listens);
+  }
+  return total * 2;
+}
+
 /** The bucket names in each environment (infra/r2/README in infra/runbook.md, "Buckets"). */
 export function buckets(environment: Environment): { files: string; backups: string; deletionLog: string } {
   return {

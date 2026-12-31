@@ -105,7 +105,10 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `VOICE_VERSION` | The image sets it to the commit it was built from. |
 | `LOG_LEVEL` | `info`. |
 | `API_RATE_LIMIT_PER_MINUTE`, `API_IDEMPOTENCY_WINDOW_SECONDS`, `API_BODY_LIMIT_BYTES` | packages/api-kit QUESTIONS.md Q1, Q2, Q7. |
-| `DATABASE_POOL_MAX`, `JOBS_POOL_MAX`, `JOBS_POLL_INTERVAL_MS`, `JOBS_STOP_TIMEOUT_MS` | 10 and 4 connections a process, a 2-second poll, a 30-second stop. |
+| `DATABASE_POOL_MAX`, `JOBS_POOL_MAX`, `JOBS_POLL_INTERVAL_MS`, `JOBS_STOP_TIMEOUT_MS` | 10 and 4 connections a process, a 2-second poll, a 30-second stop. Before raising a pool or adding copies, read "Connections" below. |
+| `DATABASE_POOL_WAIT_MS` | 5 seconds: how long work waits for a free connection before the API answers 503 with `Retry-After`. |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | Unset: a statement may run 30 seconds on the edge and the chat, 10 minutes on the runner. |
+| `DATABASE_DIRECT_URL`, `DATABASE_MIGRATE_URL` | Unset. Only for PgBouncer (packages/db runbook, "Behind PgBouncer"). |
 | `KMS_TIMEOUT_MS` | 5 seconds. |
 | `CREDENTIALS_KEY_WRAPPER`, `CREDENTIALS_LOCAL_KEY` | `kms`. The local wrapper is for development and tests only, and refuses to start here. |
 | `OPENAI_TEXT_MODEL`, `OPENAI_TEXT_REASONING_EFFORT` | `gpt-6-luna`, with no reasoning. |
@@ -179,6 +182,23 @@ Before production takes calls, staging gets a kit of its own (Yuri, 9 December 2
   3. Deploy it while no call runs. The migrations change how a call's use is recorded, so a runner of the version before can't write down the calls it still finishes, and they are found by the nightly check instead.
   4. After it, `GET /v1/ops/billing/accounts?state=managed` shows each managed plan with the `ai_credits` the migration worked out for it (modules/billing/service QUESTIONS.md Q20). Change the ones that are off.
 - **Roll back:** promote the previous digest the same way (Railway, production, the previous deployment's image), or redeploy the previous production deployment in Railway. A migration doesn't roll back: the previous image runs on the newer schema.
+
+## Connections
+
+Postgres accepts 200 connections (`VOICE_MAX_CONNECTIONS` on `postgres`, read when it starts). What every copy may open must fit in that **twice**, since a deploy runs the old copies beside the new, the runner's for up to 31 minutes:
+
+| Service | Copies | Each: work + jobs + LISTEN | Together |
+| --- | --- | --- | --- |
+| `edge` | 2 | 10 + 4 + 1 | 30 |
+| `runner` | 2 | 10 + 4 + 2 | 32 |
+| `chat` | 2 | 5 + 2 + 1 | 16 |
+| Twice, during a deploy | | | 156 |
+
+`infra/test/topology.test.ts` fails a change to `src/topology.ts` that passes 180, which keeps 20 for superusers, the migrations, the backup loop and a person. It can't see a pool size set by hand in Railway. To run more copies, in this order: raise `VOICE_MAX_CONNECTIONS` (a restart of `postgres`, so a planned minute of downtime, and roughly 5 to 10 MB of memory for each connection in use), and past about 400 put PgBouncer in front (packages/db runbook, "Behind PgBouncer").
+
+A shared Postgres, such as the prototype's, counts everyone's pools: AUTH and the Voice UI open up to 10 a copy each.
+
+**How to see it:** `SELECT application_name, state, count(*) FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 3 DESC`. **When it is full,** the API answers 503 with `Retry-After`, and the log says `timeout exceeded when trying to connect` or `too many clients already`.
 
 ## Backups (4.4, 7.7)
 
@@ -269,6 +289,7 @@ Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/li
 | `knowledge.drift` | 04:13 daily | Unanswered questions (`knowledge.unanswered_questions`) past each organization's transcript retention |
 | `knowledge.deletion_sweep` | hourly at :23 | Nothing itself: it sends each document deletion still running again, and that deletes the document's chunks and vectors |
 | `events.purge` | every 10 minutes | Events older than 24 hours, and finished webhook deliveries older than 30 days |
+| `observability.purge_requests` | every 10 minutes | The first answers kept for Idempotency-Keys (`ops.request_answers`) after 24 hours, and the rate limits' counts (`ops.request_counts`) once their window ends |
 | `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`ops.metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
 | `uploads.cleanup` | every 15 minutes | Uploads left unattached for 24 hours |
 | pg-boss's upkeep | in each runner | Finished jobs older than 7 days (schema `pgboss`; pg-boss's default) |

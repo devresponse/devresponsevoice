@@ -324,6 +324,14 @@ describe('the streams over HTTP (10.9)', () => {
     expect([document, search]).not.toContain(reader.events[0]?.id);
   });
 
+  it('ends every stream when the hub stops, and refuses new ones, so a closing server lets go of them', async () => {
+    const reader = await open('a');
+    hub.stop();
+    await waitFor(() => reader.ended);
+    const late = await app().app.fetch(request('GET', '/v1/events/stream', { token: 'a' }));
+    expect(late.status).toBe(503);
+  });
+
   it('replays what the client missed from Last-Event-ID (10.9 "Reconnect")', async () => {
     const first = await emitIn(ORG_A, 'call.started');
     const second = await emitIn(ORG_A, 'call.turn');
@@ -391,8 +399,9 @@ describe('the streams over HTTP (10.9)', () => {
     expect(reader.events.map((e) => e.id)).toEqual([id]);
     stopEventHub(services);
     expect(own.size).toBe(0);
-    expect(eventHubFor(services)).not.toBe(own);
-    stopEventHub(services);
+    await waitFor(() => reader.ended);
+    // The same hub, stopped: a new one would keep the closing server open.
+    expect(eventHubFor(services)).toBe(own);
   });
 });
 

@@ -105,6 +105,8 @@ With `APP_LOGIN` set, `apply.sh` sets the login up after the migrations, through
 of every module. `APP_LOGIN_PASSWORD` creates the login (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
 NOBYPASSRLS`), or sets its password if it exists; without it the login must exist already. It refuses
 a superuser, a login that bypasses row-level security and one that owns anything in the database.
+It also makes `voice_none` the login's default role in this database, for connections that can't ask for
+it at the start (behind PgBouncer; packages/db/runbook.md).
 Running it again is safe, and grants the roles of modules added since. The app's `DATABASE_URL` then
 names that login:
 

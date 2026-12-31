@@ -357,10 +357,14 @@ describe('Idempotency-Key', () => {
 
   it('claims a key once per fingerprint in the store', () => {
     const store = new MemoryIdempotencyStore();
-    expect(store.begin('k', 'f', 0, 1000).state).toBe('new');
+    const first = store.begin('k', 'f', 0, 1000);
+    if (first.state !== 'new') throw new Error(first.state);
     expect(store.begin('k', 'f', 1, 1000).state).toBe('in_progress');
     expect(store.begin('k', 'g', 1, 1000).state).toBe('mismatch');
-    store.complete('k', { status: 201, headers: {}, body: '{}' });
+    store.complete('k', 'another run', { status: 201, headers: {}, body: '{}' });
+    store.abandon('k', 'another run');
+    expect(store.begin('k', 'f', 1, 1000).state).toBe('in_progress');
+    store.complete('k', first.claim, { status: 201, headers: {}, body: '{}' });
     expect(store.begin('k', 'f', 2, 1000).state).toBe('done');
   });
 
