@@ -70,10 +70,11 @@ export function duration(ms: number): string {
 }
 
 async function withDatabase<T>(url: string, max: number, work: (db: Db) => Promise<T>): Promise<T> {
+  // `pooled` leaves out the role every connection of the app starts in: a new server has no such role yet.
   const db = createDatabase({
     connectionString: url,
     max,
-    pooled: false,
+    pooled: true,
     applicationName: 'voice-load',
   }) as unknown as Db;
   try {
@@ -83,7 +84,7 @@ async function withDatabase<T>(url: string, max: number, work: (db: Db) => Promi
   }
 }
 
-/** Runs `work` as the login itself: the pool starts every connection as a role that may do nothing. */
+/** Runs `work` as the login itself, whatever role it starts in. */
 const asOwner = <T>(db: Db, work: (trx: Trx) => Promise<T>): Promise<T> =>
   db.transaction().execute(async (trx) => {
     await sql`SET LOCAL ROLE NONE`.execute(trx);

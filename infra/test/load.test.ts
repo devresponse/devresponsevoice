@@ -64,7 +64,7 @@ describe('a data load on Postgres', () => {
     const db = createDatabase({
       connectionString: loadUrl(context),
       max: 2,
-      pooled: false,
+      pooled: true,
     }) as unknown as Kysely<unknown>;
     try {
       return await db.transaction().execute(async (trx) => {
