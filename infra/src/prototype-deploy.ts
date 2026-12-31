@@ -172,6 +172,9 @@ export const AFTER_CONNECT: readonly Wave[] = [
   { start: ['kit-cron'], wait: [] },
 ];
 
+/** A wave that deploys these again from their newest image, and waits for them. */
+const again = (...services: string[]): Wave => ({ start: [], again: services, wait: services });
+
 /** Railway's deployment statuses that end a deployment. A run-once job that exits 0 ends as SUCCESS. */
 const DEPLOY_DONE = new Set(['SUCCESS', 'COMPLETED', 'SLEEPING']);
 const DEPLOY_FAILED = new Set(['FAILED', 'CRASHED', 'REMOVED', 'SKIPPED']);
@@ -1620,6 +1623,54 @@ export class Deployment {
     });
   }
 
+  /**
+   * Brings a deployment to the definition and the images of this checkout's version: `up` skips the steps
+   * it has done, so it changes neither. The database's migrations run first, then an apply gives the kit,
+   * the Voice services and the UI their settings, then `connect` registers what a newer Voice needs in the
+   * kit and deploys the three again from their newest image. With `postgres`, Postgres is deployed again
+   * before all that, with a minute or so without a database: needed only for a change to its image.
+   */
+  async update(options: { postgres?: boolean } = {}): Promise<void> {
+    this.load();
+    if (!this.state.done.ready) throw new Error(`"${this.projectName()}" isn't deployed yet: run up first.`);
+    this.kitEmail();
+    await this.checkVoiceSettings();
+    this.tools.log(`${this.dryRun ? 'Dry run: nothing is called or changed.\n' : ''}Update "${this.projectName()}"`);
+    const ui = this.state.sourced.includes(UI_SERVICE) ? [UI_SERVICE] : [];
+    const waves: { title: string; wave: Wave }[] = [
+      ...(options.postgres
+        ? [{ title: 'Postgres: Voice and the kit have no database for a moment', wave: again('postgres') }]
+        : []),
+      { title: "The parser and the kit's migrations", wave: again('parser', 'kit-migrate') },
+      {
+        title: 'The definition: settings, health checks and copies',
+        wave: { start: ['kit', 'edge', 'runner', ...ui], apply: true, wait: ['kit', 'edge', 'runner', ...ui] },
+      },
+    ];
+    if (this.dryRun) {
+      for (const { title } of waves) this.tools.log(`~ ${title}`);
+      this.tools.log('~ Connect Voice to the kit, then the kit, the edge and the runner from their newest image');
+      return;
+    }
+    if (options.postgres) {
+      // Two Postgres containers on one volume overwrite each other's files, so never beside one that starts.
+      const latest = this.latestDeployment('postgres');
+      if (!latest || !DEPLOY_DONE.has(latest.status)) {
+        throw new Error(
+          `Postgres's latest deployment is ${latest?.status.toLowerCase() ?? 'missing'}, not running. Look at it in Railway first; nothing was changed.`,
+        );
+      }
+    }
+    for (const { title, wave } of waves) {
+      this.tools.log(`+ ${title}`);
+      await this.runWave(wave, ui.length ? UI_WAVE_TIMEOUT_MS : undefined);
+    }
+    await this.waitReady(['kit']);
+    await this.connect();
+    await this.runWave({ start: [], again: ['kit-cron'], wait: [] });
+    await this.waitReady();
+  }
+
   async summary(): Promise<void> {
     const { edge } = this.state.domains;
     const site = this.appliedSite();
@@ -2204,10 +2255,11 @@ export async function prototypeCommand(args: readonly string[], root: string, to
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const [command, name] = args.filter((a) => !a.startsWith('--'));
   const usage =
-    'usage: cli.ts prototype <init|doctor|up|connect|status|template|down|reset|keygen> <name> [--dry-run] [--yes]\n' +
+    'usage: cli.ts prototype <init|doctor|up|update|connect|status|template|down|reset|keygen> <name> [--dry-run] [--yes] [--postgres]\n' +
     '  docs/deployment/railway-prototype.md explains each command.';
   for (const flag of flags) {
-    if (!['--dry-run', '--yes'].includes(flag)) {
+    const known = flag === '--postgres' ? command === 'update' : ['--dry-run', '--yes'].includes(flag);
+    if (!known) {
       tools.log(`Unknown option ${flag}.\n${usage}`);
       return 2;
     }
@@ -2231,6 +2283,9 @@ export async function prototypeCommand(args: readonly string[], root: string, to
         return (await new Deployment(files, tools).doctor()) ? 0 : 1;
       case 'up':
         await new Deployment(files, tools, { dryRun }).up();
+        return 0;
+      case 'update':
+        await new Deployment(files, tools, { dryRun }).update({ postgres: flags.has('--postgres') });
         return 0;
       case 'connect':
         await new Deployment(files, tools).connect();

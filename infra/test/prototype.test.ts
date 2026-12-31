@@ -69,7 +69,7 @@ import {
   voiceSettingsFrom,
 } from '../src/prototype-deploy.ts';
 import { childEnv, commandFor, installHint } from '../src/run-program.ts';
-import { PLATFORM_VARIABLES } from '../src/topology.ts';
+import { APP_SERVICES, PLATFORM_VARIABLES } from '../src/topology.ts';
 
 const ROOT = new URL('../..', import.meta.url).pathname;
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
@@ -147,7 +147,13 @@ describe('the Railway project', () => {
   it('runs one Postgres, the kit with its migrator and cron job, and the three Voice roles', async () => {
     const all = await definition();
     expect([...all.keys()]).toEqual(SERVICES_IN_ORDER);
-    for (const node of all.values()) expect(node.deploy?.numReplicas).toBe(1);
+    // Two copies of the edge and the runner, which overlap and drain as in production (4.4, 9.3).
+    for (const [name, node] of all) {
+      const app = ['edge', 'runner'].includes(name) ? APP_SERVICES.find((service) => service.name === name) : undefined;
+      expect(node.deploy?.numReplicas).toBe(app ? 2 : 1);
+      expect(node.deploy?.overlapSeconds).toBe(app?.overlapSeconds);
+      expect(node.deploy?.drainingSeconds).toBe(app?.drainingSeconds);
+    }
   });
 
   it('builds nothing: every service runs an image CI checked and published, and follows its tag', async () => {
@@ -1975,6 +1981,40 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const second = fakeTools({ sourced: [...SERVICES] });
     await new Deployment(files, second.tools).up();
     expect(second.calls).toEqual([]);
+  });
+
+  it('update deploys the migrations, applies the definition, connects, then deploys the newest images', async () => {
+    const { files } = await initialised();
+    const early = fakeTools();
+    await expect(new Deployment(files, early.tools).update()).rejects.toThrow('run up first');
+    expect(early.calls).toEqual([]);
+    const first = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, first.tools).up();
+
+    const dry = fakeTools({ sourced: [...SERVICES] });
+    await new Deployment(files, dry.tools, { dryRun: true }).update({ postgres: true });
+    expect(dry.calls).toEqual([]);
+
+    const order = (calls: Call[]) =>
+      calls.flatMap((c) =>
+        c.args[0] === 'redeploy' ? [c.args[2]] : c.args[0] === 'config' && c.args[1] === 'apply' ? ['apply'] : [],
+      );
+    const plain = fakeTools({ sourced: [...SERVICES], responses: kitResponses() });
+    await new Deployment(files, plain.tools).update();
+    // Railway starts nothing for an apply that changes nothing, so update starts those three itself.
+    const three = ['kit', 'edge', 'runner'];
+    expect(order(plain.calls)).toEqual(['parser', 'kit-migrate', 'apply', ...three, ...three, 'kit-cron']);
+    expect(appliesIn(plain.calls).map((c) => c.env?.PROTOTYPE_SOURCES)).toEqual([SERVICES.join(',')]);
+
+    const whole = fakeTools({ sourced: [...SERVICES], responses: kitResponses() });
+    expect(await prototypeCommand(['update', files.name, '--postgres'], files.root, whole.tools)).toBe(0);
+    expect(order(whole.calls).slice(0, 2)).toEqual(['postgres', 'parser']);
+
+    // Never a second Postgres beside one that is starting.
+    const starting = fakeTools({ sourced: [...SERVICES], firstStatus: { postgres: 'DEPLOYING' } });
+    await expect(new Deployment(files, starting.tools).update({ postgres: true })).rejects.toThrow('not running');
+    expect(order(starting.calls)).toEqual([]);
+    expect(await prototypeCommand(['up', files.name, '--postgres'], files.root, starting.tools)).toBe(2);
   });
 
   it('refuses an unknown option and a missing name', async () => {

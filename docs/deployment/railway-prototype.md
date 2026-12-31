@@ -311,6 +311,18 @@ A change of `AUTH_HOST` or `UI_HOST` moves the kit and the UI ([The Voice UI](#t
 
 A prototype deployed before `up` kept a group's fingerprint counts as changed for it once: the vendor keys and the kit's email are set again, and the kit, the edge and the runner deploy again. Voice's settings and the UI's storage origin were never set on one, so nothing happens for them until you give them.
 
+## Updating to a newer version
+
+`up` skips the steps it has done, so it doesn't bring a deployed prototype the definition and the images of a newer version. `update` does. Pull `main`, run `bun install`, wait until the merge's images are published, then:
+
+```sh
+bun infra/src/cli.ts prototype update <name>
+```
+
+It deploys the parser and the kit's migrations again, applies the definition (new variables, health checks, the number of copies), runs `connect` for what a newer Voice needs in the kit, and deploys the kit, the edge and the runner from their newest image, waiting for each. The edge's and the runner's own migrations run before their new copies start. The old copies answer until the new ones do. `--dry-run` lists the steps.
+
+`--postgres` also deploys Postgres again, first. Voice and the kit have no database for about a minute, so use it only when `infra/postgres/` changed, such as the 250 connections two copies of each service need. Migrations aren't undone by going back a version: **take a copy of both databases first**.
+
 ## Starting over, or a second instance
 
 **The same instance from scratch:** `bun infra/src/cli.ts prototype reset <name> --yes` deletes the Railway project, with every service, database and volume, and runs `up`, which makes a new one. It checks the files first, so a mistake there stops it before anything is deleted. The two files are kept, so the admin signs in with the same password and every key and setting stays; the kit's platform client and the UI's app entry are registered again. What changes:
@@ -453,6 +465,7 @@ Only with `AUTH_HOST` and `UI_HOST`: the kit's settings for an Option C side app
 | Command | What it does |
 | --- | --- |
 | `status <name>` | Each step's state and what the kit and the edge answer now; with `AUTH_HOST` and `UI_HOST`, what each host answers and its DNS records, with those Railway sees marked "in place" |
+| `update <name>` | Brings a deployed prototype to this checkout's version ([Updating to a newer version](#updating-to-a-newer-version)) |
 | `connect <name>` | Runs the `connect` step again, then deploys `kit`, `edge` and `runner` again and waits for them: after the kit's database was reset, or when the platform client was revoked |
 | `template <name>` | Makes a Railway template ([The template](#the-template)) |
 | `down <name> --yes` | Deletes the Railway project, its database and its volume. The local files stay. Without `--yes` it only says what it would delete |
@@ -516,7 +529,7 @@ Two Postgres containers ran on the volume at once, usually while it was first be
 
 - **No backups.** `VOICE_BACKUPS=off`: nothing is archived, and the `wal_archive` and `backups` switches are off. Deleting the project or its volume loses everything but the files in R2.
 - **Credentials are wrapped by a local key** (`CREDENTIALS_KEY_WRAPPER=local`, `NODE_ENV=prototype`), not AWS KMS. Store only test keys in it ([infra/QUESTIONS.md](../../infra/QUESTIONS.md) Q15).
-- **One copy of each service.** Deploys restart services instead of overlapping them, so a call in progress during a deploy drops.
+- **One copy of most services.** The edge and the runner run two copies each, and a deploy starts new ones beside them. The kit, the UI, the parser and Postgres have one: while one of them is down, what needs it fails.
 - **Test data only.** No real customer, phone number or production key, ever (AGENTS.md).
 - **Each part is off until its settings are given:** the kit's email, Voice's storage, Voice's email, the alerts and the fallbacks. Until then the kit keeps its emails in its outbox, and the parts of Voice that need the others fail, with `doctor` and `up` saying which.
 - **The Voice UI needs hosts on a domain of yours** ([The Voice UI](#the-voice-ui)), and moves the kit's sign-in there. It runs whatever devresponseapps `main` holds, which no check in this repository boots.

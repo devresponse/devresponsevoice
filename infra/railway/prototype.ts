@@ -98,7 +98,8 @@ export default defineRailway(async (ctx) => {
     const node = service(s.name, {
       ...(hasSource ? sourceOf(s) : {}),
       deploy: {
-        numReplicas: 1,
+        numReplicas: s.copies?.replicas ?? 1,
+        ...(s.copies ? { overlapSeconds: s.copies.overlapSeconds, drainingSeconds: s.copies.drainingSeconds } : {}),
         restartPolicyType: s.restart,
         ...(s.restart === 'ON_FAILURE' ? { restartPolicyMaxRetries: 10 } : {}),
         ...(s.healthcheckPath ? { healthcheckPath: s.healthcheckPath, healthcheckTimeout: HEALTHCHECK_SECONDS } : {}),
