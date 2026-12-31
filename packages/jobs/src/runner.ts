@@ -306,6 +306,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
   let notifications: Notifications | undefined;
   let ownNotifications: NotificationsHandle | undefined;
   let stopped = false;
+  const stopping = new AbortController();
 
   const send: JobSender = async (definition, data, sendOptions = {}) => {
     if (definitions.get(definition.name) === undefined) {
@@ -334,8 +335,16 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
           perJobResults: true,
         },
         (batch: JobWithMetadata<unknown>[]) =>
-          runBatch(definition, batch, options.db, send, options.services, logger, wakeCount(definition), (job) =>
-            coveredByRetry(boss, definition, job),
+          runBatch(
+            definition,
+            batch,
+            options.db,
+            send,
+            options.services,
+            logger,
+            wakeCount(definition),
+            stopping.signal,
+            (job) => coveredByRetry(boss, definition, job),
           ),
       );
       workers.set(definition.name, worker);
@@ -477,6 +486,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     async stop() {
       if (stopped) return;
       stopped = true;
+      stopping.abort();
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
       for (const unlisten of listeners.splice(0)) await unlisten().catch(() => undefined);
@@ -528,6 +538,7 @@ async function runBatch(
   services: unknown,
   parent: Logger,
   wakes: (() => number) | undefined,
+  stopping: AbortSignal,
   covered: (job: JobWithMetadata<unknown>) => Promise<boolean>,
 ): Promise<JobResult[]> {
   const results: JobResult[] = [];
@@ -562,6 +573,7 @@ async function runBatch(
         db,
         send,
         services,
+        stopping,
         ...(wakes === undefined ? {} : { wakes }),
       });
       logger.info('job completed', { ms: Date.now() - started });
