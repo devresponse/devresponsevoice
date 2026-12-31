@@ -105,6 +105,9 @@ describe('a data load on Postgres', () => {
       WHERE occurred_at > '2026-12-31T12:00:00Z' OR id !~ '^itm_[0-9a-hjkmnp-tv-z]{26}$'
         OR source_id !~ '^(msg|chm)_[0-9a-hjkmnp-tv-z]{26}$' OR tableoid = 'inbox.items_default'::regclass`);
       expect(Number(odd?.n)).toBe(0);
+      // AlloPages makes the same organizations in AUTH from this rule, so the ID may not change.
+      const [first] = await ask<{ id: string }>('SELECT id FROM core.orgs ORDER BY id COLLATE "C" LIMIT 1');
+      expect(first?.id).toMatch(/^000001[0-9a-f]{2}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
       // The summaries are the ones the inbox works out from the records.
       const summary = `SELECT id, preview, channels, item_count, first_item_at, last_item_at, last_incoming_at, needs_action
       FROM inbox.conversations ORDER BY id COLLATE "C"`;

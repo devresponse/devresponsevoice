@@ -53,6 +53,7 @@ It runs on Bun or Node 24 from the root of this repository, after `bun install`.
 | `--items` | `50000000` | Inbox records. Rounded to a multiple of 64 |
 | `--workers` | `4` | Batches written at once. More helps only with processor cores to spare |
 | `--database` | `voice_load` | `voice_load`, or `voice_load_` and a word. No other name is accepted |
+| `--copy-of` | none | A new database starts as a copy of this one, so the load lies beside its organizations. Nobody may be connected to it meanwhile |
 | `--server` | AlloPages' local Postgres | Instead of `LOAD_SERVER_URL` |
 | `--force` | off | Loads although the disk looks too small |
 | `--allow-remote` | off | Accepts a server that is not this computer |
@@ -67,6 +68,8 @@ The records are what Voice would have written for the same conversations:
 - About 60% of the conversations are texts from the last 12 months, and 40% are website chats from the last 80 days. They have 2 to 19 messages each, more of them recent than old.
 - Every message is an inbox record too. A conversation's status, preview, count and whether it needs an answer agree with its records.
 - Organizations are uneven, as in real use. With the default size, the busiest 100 have about 48,000 records each, 9,900 have about 770, 190,000 have about 116 and the rest about 19.
+
+The ID of an organization is a UUID made from its number in the load (`voice_load.org_id` in `infra/src/load/statements.ts`). AlloPages makes the same organizations in AUTH by the same rule, so keep the two alike.
 
 Phone numbers start with +999, a country code nobody has, so no record can reach a person.
 
