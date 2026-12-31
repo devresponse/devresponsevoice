@@ -42,6 +42,31 @@ function form(params: Record<string, string | number | boolean | readonly string
   return out.toString();
 }
 
+/** A request body that names its own type, for what a form can't carry. */
+interface TypedBody {
+  type: string;
+  content: string;
+}
+
+/**
+ * A `multipart/form-data` body written by hand. Bun's FormData sends an `application/javascript` part as
+ * `text/javascript;charset=utf-8`, and the upload of a Function wants the type Twilio documents.
+ */
+function multipart(
+  fields: Record<string, string>,
+  file: { name: string; filename: string; type: string; content: string },
+): TypedBody {
+  const boundary = `voice-${crypto.randomUUID()}`;
+  const parts = Object.entries(fields).map(
+    ([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+  );
+  parts.push(
+    `--${boundary}\r\nContent-Disposition: form-data; name="${file.name}"; filename="${file.filename}"\r\n` +
+      `Content-Type: ${file.type}\r\n\r\n${file.content}\r\n--${boundary}--\r\n`,
+  );
+  return { type: `multipart/form-data; boundary=${boundary}`, content: parts.join('') };
+}
+
 /** A failed Twilio request, with its status and Twilio's own error code. */
 export class TwilioError extends VendorError {
   readonly code: number | null;
@@ -81,13 +106,16 @@ export class TwilioAccount {
     this.#authorization = `Basic ${btoa(`${credential.apiKeySid}:${credential.apiKeySecret.reveal()}`)}`;
   }
 
-  async #send(method: string, url: string, body?: string | FormData): Promise<Response> {
+  async #send(method: string, url: string, body?: string | TypedBody): Promise<Response> {
     const headers: Record<string, string> = { authorization: this.#authorization, accept: 'application/json' };
-    if (typeof body === 'string') headers['content-type'] = 'application/x-www-form-urlencoded';
+    if (body !== undefined) {
+      headers['content-type'] = typeof body === 'string' ? 'application/x-www-form-urlencoded' : body.type;
+    }
+    const content = typeof body === 'object' ? body.content : (body ?? null);
     let response: Response;
     try {
       response = await this.#fetch(
-        new Request(url, { method, headers, body: body ?? null, signal: AbortSignal.timeout(this.#timeoutMs) }),
+        new Request(url, { method, headers, body: content, signal: AbortSignal.timeout(this.#timeoutMs) }),
       );
     } catch (cause) {
       const timeout = cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError');
@@ -107,7 +135,7 @@ export class TwilioAccount {
     return response;
   }
 
-  async #json(method: string, url: string, body?: string | FormData): Promise<Json> {
+  async #json(method: string, url: string, body?: string | TypedBody): Promise<Json> {
     const response = await this.#send(method, url, body);
     if (response.status === 204) return {};
     return record(await response.json());
@@ -190,10 +218,10 @@ export class TwilioAccount {
 
   /** Uploads the Function's code as a new version, at `path`, `protected` (Twilio checks each request's signature). */
   async uploadFunctionVersion(serviceSid: string, functionSid: string, path: string, source: string): Promise<string> {
-    const body = new FormData();
-    body.append('Path', path);
-    body.append('Visibility', 'protected');
-    body.append('Content', new Blob([source], { type: 'application/javascript' }), 'safety-net.js');
+    const body = multipart(
+      { Path: path, Visibility: 'protected' },
+      { name: 'Content', filename: 'safety-net.js', type: 'application/javascript', content: source },
+    );
     const url = `${SERVERLESS_UPLOAD}/Services/${serviceSid}/Functions/${functionSid}/Versions`;
     return text(await this.#json('POST', url, body), 'sid');
   }
