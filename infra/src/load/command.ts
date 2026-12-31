@@ -20,6 +20,7 @@ export const LOAD_USAGE = `usage: bun run load <plan|run|status|measure|drop> [o
   --items <number>      inbox records, each with its own message (${DEFAULT_ITEMS.toLocaleString('en-US')})
   --workers <number>    batches written at once (4)
   --database <name>     voice_load, or voice_load_<word>
+  --copy-of <name>      start a new database as a copy of this one, such as voice, with nobody connected to it
   --server <address>    a superuser's address of the Postgres server; or LOAD_SERVER_URL
   --force               load although the disk looks too small
   --allow-remote        accept a server that is not this computer
@@ -44,6 +45,7 @@ export async function loadCommand(
         items: { type: 'string' },
         workers: { type: 'string' },
         database: { type: 'string' },
+        'copy-of': { type: 'string' },
         server: { type: 'string' },
         force: { type: 'boolean' },
         'allow-remote': { type: 'boolean' },
@@ -82,6 +84,7 @@ export async function loadCommand(
           items,
           workers: whole(text('workers'), 4),
           force: values.force === true,
+          copyOf: text('copy-of'),
           signal: stop.signal,
         };
         return (await run(context, options)) ? 0 : 130;

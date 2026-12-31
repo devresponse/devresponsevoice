@@ -26,6 +26,13 @@ export const BOOKKEEPING = `
     done_at timestamptz,
     PRIMARY KEY (run, first_org)
   );
+  -- The ID of organization n of a load: a UUID, as AUTH gives. It starts with n, so a load writes its
+  -- indexes in order, and anything else that knows this rule can make the same organizations (docs/load-data.md).
+  CREATE FUNCTION voice_load.org_id(run integer, n integer) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT overlay(overlay(lpad(to_hex(n), 6, '0') || substr(md5('org:' || run || ':' || n), 7)
+      PLACING '4' FROM 13) PLACING '8' FROM 17)::uuid::text
+  $$;
   -- An ID as packages/core/src/ids.ts makes them: the time in base32, then 16 characters (here from a hash).
   CREATE FUNCTION voice_load.id(prefix text, ms bigint, seed text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -37,6 +44,14 @@ export const BOOKKEEPING = `
   $$;
   CREATE FUNCTION voice_load.at(ms bigint) RETURNS timestamptz
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT timestamptz '1970-01-01 00:00:00+00' + ms * interval '1 millisecond' $$;
+`;
+
+/** For a database filled before organizations had UUIDs: its own rule, so it can still be measured and added to. */
+export const EARLIER_ORG_IDS = `
+  CREATE FUNCTION voice_load.org_id(run integer, n integer) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT 'org_load' || lpad(run::text, 2, '0') || '_' || lpad(n::text, 8, '0')
+  $$;
 `;
 
 const quoted = (texts: readonly string[]): string => `ARRAY[${texts.map((t) => `'${t.replaceAll("'", "''")}'`)}]`;
@@ -164,7 +179,7 @@ export const BATCH_STATEMENTS: readonly { name: string; params: 'shares' | 'run'
     params: 'shares',
     text: `CREATE TEMP TABLE load_org ON COMMIT DROP AS
       SELECT s.n, s.before, s.conversations, $1::integer AS run, $2::bigint AS anchor,
-        'org_load' || lpad($1::text, 2, '0') || '_' || lpad(s.n::text, 8, '0') AS org_id,
+        voice_load.org_id($1::integer, s.n) AS org_id,
         $2::bigint - (400 + s.n % 300) * ${DAY_MS}::bigint AS born,
         'org:' || $1 || ':' || s.n AS seed
       FROM unnest($3::integer[], $4::bigint[], $5::integer[]) AS s (n, before, conversations)`,

@@ -15,7 +15,14 @@
 import { createDatabase, discoverMigrations, inModule, migrate, withOrg } from '@devresponse/voice-db';
 import { type Kysely, sql, type Transaction } from 'kysely';
 import { BATCH_ORGS, batchShares, conversationsOf, estimatedBytes, type LoadSize, loadSize } from './shape.ts';
-import { BATCH_SETTINGS, BATCH_STATEMENTS, BOOKKEEPING, LOAD_MONTHS, LOADED_TABLES } from './statements.ts';
+import {
+  BATCH_SETTINGS,
+  BATCH_STATEMENTS,
+  BOOKKEEPING,
+  EARLIER_ORG_IDS,
+  LOAD_MONTHS,
+  LOADED_TABLES,
+} from './statements.ts';
 
 // biome-ignore lint/suspicious/noExplicitAny: the tool's own tables are in no generated type.
 type Db = Kysely<any>;
@@ -119,7 +126,13 @@ async function ours(db: Db): Promise<boolean> {
   const { rows } = await asOwner(db, (trx) =>
     sql<{ ours: boolean }>`SELECT to_regclass('voice_load.runs') IS NOT NULL AS ours`.execute(trx),
   );
-  return rows[0]?.ours === true;
+  if (rows[0]?.ours !== true) return false;
+  await asOwner(db, async (trx) => {
+    const { rows: known } = await sql<{ known: boolean }>`
+      SELECT to_regprocedure('voice_load.org_id(integer, integer)') IS NOT NULL AS known`.execute(trx);
+    if (known[0]?.known !== true) await sql.raw(EARLIER_ORG_IDS).execute(trx);
+  });
+  return true;
 }
 
 /** Bytes free where the server keeps its data, or null when it can't say (Windows, a managed server). */
@@ -221,6 +234,8 @@ export interface RunOptions {
   workers: number;
   /** Goes on although the disk looks too small. */
   force: boolean;
+  /** A new database starts as a copy of this one, so the load lies beside its organizations. */
+  copyOf?: string;
   signal?: AbortSignal;
 }
 
@@ -235,7 +250,11 @@ export async function run(context: LoadContext, options: RunOptions): Promise<bo
   if (!(await exists(context))) {
     // Before anything is made, so a disk too small leaves nothing behind.
     await checkDisk(context, wanted, options.force);
-    await withDatabase(context.server, 2, (db) => alone(db, `CREATE DATABASE ${context.database}`));
+    if (options.copyOf !== undefined && !/^[a-z][a-z0-9_]{0,62}$/.test(options.copyOf)) {
+      throw new Error('--copy-of is the name of a database, such as voice');
+    }
+    const from = options.copyOf === undefined ? '' : ` TEMPLATE ${options.copyOf}`;
+    await withDatabase(context.server, 2, (db) => alone(db, `CREATE DATABASE ${context.database}${from}`));
     await withDatabase(url, 2, (db) => asOwner(db, (trx) => sql.raw(BOOKKEEPING).execute(trx)));
     log(`created the database ${context.database}`);
   }
@@ -331,19 +350,21 @@ async function checkDisk(context: LoadContext, size: LoadSize, force: boolean): 
 
 /** Counts what a load wrote against what it should have. */
 async function verify(db: Db, load: RunRow, size: LoadSize): Promise<void> {
-  const prefix = `org_load${String(load.run).padStart(2, '0')}_`;
-  // Both ends are IDs of this load's form, so the range is right in every sort order of the database.
-  const [from, to] = [`${prefix}00000000`, `${prefix}99999999`];
-  const range = sql`org_id BETWEEN ${from} AND ${to}`;
-  const { rows } = await asOwner(db, (trx) =>
-    sql<Record<'orgs' | 'conversations' | 'items' | 'messages', string>>`SELECT
-      (SELECT count(*) FROM core.orgs WHERE id BETWEEN ${from} AND ${to}) AS orgs,
+  const range = sql`org_id IN (SELECT id FROM load_ids)`;
+  const { rows } = await asOwner(db, async (trx) => {
+    await sql`CREATE TEMP TABLE load_ids ON COMMIT DROP AS
+      SELECT voice_load.org_id(${load.run}::integer, n) AS id FROM generate_series(1, ${load.orgs}::integer) AS n`.execute(
+      trx,
+    );
+    await sql`ANALYZE load_ids`.execute(trx);
+    return sql<Record<'orgs' | 'conversations' | 'items' | 'messages', string>>`SELECT
+      (SELECT count(*) FROM core.orgs WHERE id IN (SELECT id FROM load_ids)) AS orgs,
       (SELECT count(*) FROM inbox.conversations WHERE ${range}) AS conversations,
       (SELECT count(*) FROM inbox.items WHERE ${range}) AS items,
       (SELECT count(*) FROM sms.messages WHERE ${range}) + (SELECT count(*) FROM chat.messages WHERE ${range}) AS messages`.execute(
       trx,
-    ),
-  );
+    );
+  });
   const found = rows[0];
   const expected = { orgs: size.orgs, conversations: conversationsOf(size), items: size.items, messages: size.items };
   for (const [name, value] of Object.entries(expected)) {
@@ -417,11 +438,16 @@ export async function measure(context: LoadContext): Promise<void> {
     if (!(await ours(db))) throw new Error(`${context.database} was not made by this tool`);
     const load = (await runsOf(db)).find((one) => one.finished_at !== null);
     if (load === undefined) return log('no load is finished yet');
-    const org = (n: number): string => `org_load${String(load.run).padStart(2, '0')}_${String(n).padStart(8, '0')}`;
+    const org = async (n: number): Promise<string> => {
+      const { rows } = await asOwner(db, (trx) =>
+        sql<{ id: string }>`SELECT voice_load.org_id(${load.run}::integer, ${n}::integer) AS id`.execute(trx),
+      );
+      return rows[0]?.id ?? '';
+    };
     const people = [
-      { name: 'very busy organization', id: org(1) },
-      ...(load.orgs > 100 ? [{ name: 'large organization', id: org(101) }] : []),
-      ...(load.orgs > 50 ? [{ name: 'small organization', id: org(50) }] : []),
+      { name: 'very busy organization', id: await org(1) },
+      ...(load.orgs > 100 ? [{ name: 'large organization', id: await org(101) }] : []),
+      ...(load.orgs > 50 ? [{ name: 'small organization', id: await org(50) }] : []),
     ];
     for (const one of people) {
       log(`${one.name} (${one.id})`);
