@@ -13,7 +13,7 @@
 | `src/contact-routes.ts` | `/v1/contacts` (10.4 "Contacts"). |
 | `src/audit-log.ts` | `createAuditLog`, the API kit's `RequestAudit` over `core.audit_log` (api-kit QUESTIONS.md Q6); each row's `module` from the route's group. |
 | `src/kit.ts` | `useKitClient` and `kitClientFor`: the kit client of one `Services` (QUESTIONS.md Q12). |
-| `src/org-sync.ts`, `src/jobs.ts` | The kit organization sync (6.4), job `orgs.sync` every 5 minutes: only an explicit `suspended` or `deleted` changes the status; the operator's alert after 30 minutes without a good read. |
+| `src/org-sync.ts`, `src/jobs.ts` | The kit organization sync (6.4), job `orgs.sync` every 5 minutes: only an explicit `suspended` or `deleted` changes the status; the longest unread first, and what a run has no time for is read by the next; the operator's alert after 30 minutes without a good read. |
 | `src/org-settings.ts`, `src/org-routes.ts` | `GET` and `PATCH /v1/org`: settings that only narrow the defaults (contracts Q119, Q120, Q252), retention, the safety net, act-as refused on outbound settings (Q242). |
 | `src/ops-org-routes.ts` | `/v1/ops/orgs`: enable from the kit, managed terms through `limits` (Q253), suspend and resume (Q255). |
 | `src/agents.ts`, `src/agent-routes.ts` | `/v1/agents` (10.4 "Agents"): a recorded greeting attached, released and queued for conversion in the agent's transaction (`jobs.send(…, { tx })`) (contracts Q186, Q201); an agent with calls only marked deleted; its numbers left without an agent (QUESTIONS.md Q13). |

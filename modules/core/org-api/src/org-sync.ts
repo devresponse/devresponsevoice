@@ -19,6 +19,10 @@ import { KitLookupError } from './kit-http.ts';
 export const ORG_SYNC_ALERT = 'organization sync has had no good read from the kit for 30 minutes';
 /** Organizations read from the kit at once. */
 export const ORG_SYNC_CONCURRENCY = 4;
+/** The most organizations one run reads: more than fit in its time, and few enough to hold in memory. */
+export const ORG_SYNC_PER_RUN = 50_000;
+/** How long a run starts new reads. The job's own limit is later, so a run ends by itself and says what it did. */
+export const ORG_SYNC_RUN_MS = KIT_SYNC.ORG_SYNC_INTERVAL_MS * 0.7;
 
 export type OrgSyncOutcome = 'unchanged' | 'renamed' | 'status_changed' | 'failed';
 
@@ -101,21 +105,28 @@ export async function syncOrganization(deps: OrgSyncDeps, row: SyncRow): Promise
   return 'failed';
 }
 
-/** Reads every organization with Voice enabled; resolves with each one's outcome. */
+/**
+ * Reads the organizations with Voice enabled, the one read longest ago first, and resolves with each one's
+ * outcome. When there are more than a run has time for, the next run goes on with the others, so each has
+ * its turn and none waits for ever.
+ */
 export async function syncOrganizations(deps: OrgSyncDeps): Promise<Map<OrgId, OrgSyncOutcome>> {
+  const stopAt = deps.now().getTime() + ORG_SYNC_RUN_MS;
   const rows = await withPlatform(deps.db, (tx) =>
     core(tx, (db) =>
       db
         .selectFrom('core.orgs')
         .select(['id', 'name', 'kit_status', 'kit_synced_at', 'created_at'])
+        .orderBy('kit_synced_at', (order) => order.asc().nullsFirst())
         .orderBy('id')
+        .limit(ORG_SYNC_PER_RUN)
         .execute(),
     ),
   );
   const outcomes = new Map<OrgId, OrgSyncOutcome>();
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < rows.length) {
+    while (next < rows.length && deps.now().getTime() < stopAt) {
       const row = rows[next] as SyncRow;
       next += 1;
       outcomes.set(row.id, await syncOrganization(deps, row));
