@@ -21,7 +21,15 @@
 
 import { CONNECTOR_PATHS, CONNECTOR_SCOPES } from '@devresponse/voice-contracts';
 import type { DiscoveredEnv } from '@devresponse/voice-core';
-import { IMAGE, PORT, type Role, serviceVariables, type VariableSpec } from './topology.ts';
+import {
+  APP_SERVICES,
+  type AppService,
+  IMAGE,
+  PORT,
+  type Role,
+  serviceVariables,
+  type VariableSpec,
+} from './topology.ts';
 
 export type { VariableSpec };
 
@@ -89,6 +97,13 @@ export interface PrototypeBuild {
   watchPatterns: string[];
 }
 
+/** A Voice role's copies, as staging and production run them (topology.ts). */
+function copiesOf(role: Role): Pick<AppService, 'replicas' | 'overlapSeconds' | 'drainingSeconds'> {
+  const app = APP_SERVICES.find((service) => service.role === role);
+  if (!app) throw new Error(`no service runs the role ${role}`);
+  return { replicas: app.replicas, overlapSeconds: app.overlapSeconds, drainingSeconds: app.drainingSeconds };
+}
+
 export interface PrototypeService {
   name: string;
   /** The image CI publishes for it, or null for a service Railway builds itself (`build`). */
@@ -108,6 +123,8 @@ export interface PrototypeService {
   startCommand: string | null;
   /** Restarted only on failure (a run-once job stops after success), or always. */
   restart: 'ON_FAILURE' | 'ALWAYS';
+  /** Copies running at once, and how a deploy replaces them: Railway's own values where not given. */
+  copies?: Pick<AppService, 'replicas' | 'overlapSeconds' | 'drainingSeconds'>;
   /** A cron service: Railway starts it on this schedule (UTC) and it exits. */
   cronSchedule: string | null;
   /** A volume mounted here. */
@@ -763,8 +780,10 @@ export function prototypeServices(
       startCommand: `node -e "${KIT_CRON_SCRIPT}"`,
       variables: { KIT_URL: lit(publicOrigin('kit')), CRON_SECRET: lit(ref('kit', 'CRON_SECRET')) },
     },
-    voice('edge', { public: true, preDeploy: ['sh infra/railway/migrate.sh'] }),
-    voice('runner', { preDeploy: ['sh infra/railway/migrate.sh'] }),
+    // Two copies of each, as in staging and production (4.4): one that stops leaves the other answering,
+    // and a new version starts beside the old one, which finishes its requests or calls before it goes.
+    voice('edge', { public: true, preDeploy: ['sh infra/railway/migrate.sh'], copies: copiesOf('edge') }),
+    voice('runner', { preDeploy: ['sh infra/railway/migrate.sh'], copies: copiesOf('runner') }),
     voice('parser', {}),
   ];
   if (site && kitOrigin) {
