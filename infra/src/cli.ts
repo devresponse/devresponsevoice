@@ -9,6 +9,8 @@
 //   bun infra/src/cli.ts prototype <init|doctor|up|connect|status|template|down|reset|keygen> <name>
 //       Deploys the prototype, DevResponse Kit and Voice in one Railway project
 //       (src/prototype-deploy.ts; docs/deployment/railway-prototype.md).
+//   bun infra/src/cli.ts load <plan|run|status|measure|drop>
+//       Fills a separate database with millions of made-up text conversations (src/load; docs/load-data.md).
 
 //
 // Each command imports only what it uses, so `prototype init` and `doctor` run before `bun install`;
@@ -87,8 +89,11 @@ async function main(): Promise<void> {
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       now: () => new Date(),
     });
+  } else if (command === 'load') {
+    const { loadCommand } = await import('./load/command.ts');
+    process.exitCode = await loadCommand(rest, process.env, (line) => process.stdout.write(`${line}\n`));
   } else {
-    process.stderr.write('usage: cli.ts replay … | r2 | prototype …\n');
+    process.stderr.write('usage: cli.ts replay … | r2 | prototype … | load …\n');
     process.exitCode = 2;
   }
 }

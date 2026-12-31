@@ -28,6 +28,7 @@
     "check": "bun run typecheck && bun run lint && bun run composition && bun test && node toolchain/testing/src/run-node.ts",
     "start": "bun apps/server/src/main.ts",
     "start:node": "node apps/server/src/main.ts",
+    "load": "bun infra/src/cli.ts load",
     "regenerate": "bun toolchain/ci/src/regenerate.ts"
   },
   "overrides": {
