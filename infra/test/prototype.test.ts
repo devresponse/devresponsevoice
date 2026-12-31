@@ -179,7 +179,7 @@ describe('the Railway project', () => {
       }
       // A schedule without an image reads as a function on Railway: it comes with the image.
       expect(none.get('kit-cron')?.deploy?.cronSchedule).toBeUndefined();
-      expect(none.get('kit')?.deploy?.healthcheckPath).toBe('/api/health/ready');
+      expect(none.get('kit')?.deploy?.healthcheckPath).toBe('/api/health/started');
 
       const some = await definition(false, 'postgres, kit-cron');
       expect([...some].filter(([, node]) => node.source).map(([name]) => name)).toEqual(['postgres', 'kit-cron']);
@@ -239,7 +239,7 @@ describe('the Railway project', () => {
       expect(all.get(name)?.deploy?.preDeployCommand).toEqual(['sh infra/railway/migrate.sh']);
     }
     for (const name of VOICE) expect(all.get(name)?.deploy?.healthcheckPath).toBe('/healthz');
-    expect(all.get('kit')?.deploy?.healthcheckPath).toBe('/api/health/ready');
+    expect(all.get('kit')?.deploy?.healthcheckPath).toBe('/api/health/started');
     expect(all.get('kit-migrate')?.deploy?.startCommand).toBe(
       'sh -c "pnpm db:auth:migrate && pnpm db:app:migrate && pnpm db:seed"',
     );
@@ -455,7 +455,7 @@ describe('the Voice UI on hosts of your own (PROTOTYPE_AUTH_HOST, PROTOTYPE_UI_H
       dockerfilePath: 'app-voice/Dockerfile',
       watchPatterns: UI_BUILD.watchPatterns,
     });
-    expect(ui?.deploy?.healthcheckPath).toBe('/api/health/ready');
+    expect(ui?.deploy?.healthcheckPath).toBe('/api/health/started');
     expect(ui?.deploy?.numReplicas).toBe(1);
     // kit docs/integration-satellite-apps.md §5.2: the kit's database, schema and secret, its own
     // origin, the cookie on the domain both hosts are under, its origin and the kit's as trusted, and
@@ -509,7 +509,7 @@ describe('the Voice UI on hosts of your own (PROTOTYPE_AUTH_HOST, PROTOTYPE_UI_H
     const without = await definition(false, SERVICES.join(','), undefined, SITE);
     expect(without.get('voice-ui')?.source).toBeUndefined();
     expect(without.get('voice-ui')?.build).toBeUndefined();
-    expect(without.get('voice-ui')?.deploy?.healthcheckPath).toBe('/api/health/ready');
+    expect(without.get('voice-ui')?.deploy?.healthcheckPath).toBe('/api/health/started');
     const withIt = await definition(false, `${SERVICES.join(',')},voice-ui`, undefined, SITE);
     expect(withIt.get('voice-ui')?.source?.type).toBe('github');
     // Without hosts there is no UI to name.

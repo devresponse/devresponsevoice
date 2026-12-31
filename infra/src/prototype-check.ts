@@ -78,6 +78,9 @@ async function main(): Promise<number> {
 
     await waitFor(`${KIT}/api/health/ready`, 10 * 60_000);
     ok('kit: migrated, seeded and ready (/api/health/ready)');
+    // The path Railway asks (prototype.ts): a kit without it would never finish a deploy.
+    await waitFor(`${KIT}/api/health/started`, 60_000);
+    ok('kit: says it started (/api/health/started)');
     for (const role of ['edge', 'runner', 'parser'] as const) {
       const body = (await (await waitFor(`http://127.0.0.1:${COMPOSE_PORTS[role]}/healthz`, 5 * 60_000)).json()) as {
         role?: string;
