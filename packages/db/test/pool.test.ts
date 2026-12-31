@@ -112,6 +112,19 @@ describe('the pool', () => {
     }
   });
 
+  it('knows every way of saying there is no connection, and nothing else', () => {
+    for (const message of [
+      'timeout exceeded when trying to connect',
+      'Connection terminated due to connection timeout',
+      'query_wait_timeout',
+      'no more connections allowed (max_client_conn)',
+    ]) {
+      expect(isDatabaseBusy(new Error(message))).toBe(true);
+    }
+    expect(isDatabaseBusy(Object.assign(new Error('sorry, too many clients already'), { code: '53300' }))).toBe(true);
+    expect(isDatabaseBusy(new Error('Connection terminated unexpectedly'))).toBe(false);
+  });
+
   it('holds each transaction to its limits, and only in it', async () => {
     const db = createDatabase({ connectionString: database.url, max: 2, limits: { statementMs: 100, idleMs: 7_000 } });
     const settings = sql<{ statement: string; idle: string }>`select current_setting('statement_timeout') as statement,

@@ -48,7 +48,12 @@ export function startServer(options: StartOptions): Promise<RunningServer> {
   const answer = getRequestListener(fetch);
   let closing = false;
   const server = createServer((request, response) => {
-    if (closing) response.setHeader('connection', 'close');
+    // Asked when the answer starts: a request from before the server closed may be answered after.
+    const writeHead = response.writeHead;
+    response.writeHead = ((...head: Parameters<typeof writeHead>) => {
+      if (closing) response.setHeader('connection', 'close');
+      return writeHead.apply(response, head);
+    }) as typeof writeHead;
     return answer(request, response);
   });
   server.keepAliveTimeout = IDLE_TIMEOUT_MS;

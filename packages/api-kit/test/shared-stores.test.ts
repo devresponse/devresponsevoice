@@ -5,11 +5,12 @@ import { createLogger } from '@devresponse/voice-core';
 import { createDatabase, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import type { Kysely } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 import { DEFAULT_IDEMPOTENCY_WINDOW_MS } from '../src/app.ts';
 import { IDEMPOTENCY_CLAIM_MS, type IdempotencyBegin } from '../src/idempotency.ts';
 import {
   COUNT_ALONE_MS,
+  COUNT_WAIT_MS,
   PostgresIdempotencyStore,
   PostgresRateLimitStore,
   purgeSharedRequests,
@@ -131,9 +132,43 @@ describe('PostgresRateLimitStore', () => {
     for (let n = 0; n < 5; n += 1) counts.push((await store.hit('k', MINUTE, T0, 3)).count);
     expect(counts).toEqual([1, 2, 3, 4, 5]);
     expect(lines).toHaveLength(1);
-    await store.hit('k', MINUTE, T0 + COUNT_ALONE_MS, 3);
+    await store.hit('k', MINUTE, T0 + COUNT_ALONE_MS + COUNT_WAIT_MS, 3);
     expect(lines).toHaveLength(2);
     await down.destroy();
+  });
+
+  it('waits a moment at most for a Postgres that hangs, and leaves connections for the work', async () => {
+    const db = createDatabase({ connectionString: database.url, max: 4, waitMs: 5_000 });
+    const holder = copy(1);
+    const store = new PostgresRateLimitStore(db, logger, { secret: 'made up' });
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked = (): void => {};
+    const isLocked = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const lock = withPlatform(holder, (tx) =>
+      inModule(tx, 'ops', async (trx) => {
+        await sql`lock table ops.request_counts in share row exclusive mode`.execute(trx);
+        locked();
+        await held;
+      }),
+    );
+    await isLocked;
+    const from = performance.now();
+    const hits = Array.from({ length: 12 }, (_, n) => store.hit(`hang ${n}`, MINUTE, T0, 10));
+    await withPlatform(db, async () => undefined);
+    expect(performance.now() - from).toBeLessThan(COUNT_WAIT_MS);
+    expect((await Promise.all(hits)).map((hit) => hit.count)).toEqual(Array.from({ length: 12 }, () => 1));
+    expect(performance.now() - from).toBeLessThan(COUNT_WAIT_MS * 2);
+    const next = performance.now();
+    await store.hit('hang 0', MINUTE, T0 + COUNT_WAIT_MS + COUNT_ALONE_MS - 1, 10);
+    expect(performance.now() - next).toBeLessThan(COUNT_WAIT_MS / 2);
+    release();
+    await lock;
+    await db.destroy();
   });
 });
 

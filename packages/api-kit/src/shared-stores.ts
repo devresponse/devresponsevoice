@@ -4,7 +4,7 @@
 // tables, since neither says whose request a row is about. `purgeSharedRequests` deletes what has ended
 // (modules/ops/observability, `observability.purge_requests`).
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { Logger } from '@devresponse/voice-core';
 import { inModule, type ModuleTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
@@ -90,6 +90,10 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
 const BLOCKS_PER_LIMIT = 50;
 /** After Postgres couldn't count, a copy counts alone this long before it asks again. */
 export const COUNT_ALONE_MS = 10_000;
+/** The longest a request waits for Postgres to count it. */
+export const COUNT_WAIT_MS = 1_000;
+/** Of a copy's connections, the most that count at once, so a slow count can't take them from the work. */
+const COUNTING_AT_ONCE = 2;
 
 interface Tickets {
   resetAt: number;
@@ -112,12 +116,18 @@ export class PostgresRateLimitStore implements RateLimitStore {
   readonly #maxKeys: number;
   readonly #alone: MemoryRateLimitStore;
   readonly #held = new Map<string, Tickets>();
+  readonly #secret: string | undefined;
+  readonly #queue: Array<() => void> = [];
+  #counting = 0;
   #aloneUntil = 0;
   #lastSweep = 0;
 
-  constructor(db: Db, logger: Logger, maxKeys: number = MAX_RATE_LIMIT_KEYS) {
+  /** `secret` keys the hash of a source's name, which may hold an address: a plain hash of one can be guessed. */
+  constructor(db: Db, logger: Logger, options: { secret?: string; maxKeys?: number } = {}) {
+    const maxKeys = options.maxKeys ?? MAX_RATE_LIMIT_KEYS;
     this.#db = db;
     this.#logger = logger;
+    this.#secret = options.secret;
     this.#maxKeys = maxKeys;
     this.#alone = new MemoryRateLimitStore(maxKeys);
   }
@@ -125,6 +135,7 @@ export class PostgresRateLimitStore implements RateLimitStore {
   async hit(key: string, windowMs: number, nowMs: number, limit?: number): Promise<RateLimitHit> {
     if (nowMs < this.#aloneUntil) return this.#alone.hit(key, windowMs, nowMs);
     this.#sweep(nowMs, windowMs);
+    const asked = performance.now();
     const held = this.#ticketsOf(key, windowMs, nowMs);
     try {
       while (held.next > held.last) {
@@ -134,11 +145,13 @@ export class PostgresRateLimitStore implements RateLimitStore {
         held.taking ??= this.#take(key, held, block).finally(() => {
           held.taking = null;
         });
-        await held.taking;
+        await inTime(held.taking, COUNT_WAIT_MS - (performance.now() - asked));
       }
     } catch (error) {
-      if (this.#aloneUntil <= nowMs) {
-        this.#aloneUntil = nowMs + COUNT_ALONE_MS;
+      // From when it failed, not from when the request came.
+      const failedAt = nowMs + (performance.now() - asked);
+      if (this.#aloneUntil <= failedAt) {
+        this.#aloneUntil = failedAt + COUNT_ALONE_MS;
         this.#logger.warn('rate limits: Postgres could not count, so this copy counts alone for a while', {
           error: error instanceof Error ? error.message : String(error),
         });
@@ -164,14 +177,29 @@ export class PostgresRateLimitStore implements RateLimitStore {
   }
 
   async #take(key: string, held: Tickets, block: number): Promise<void> {
-    const hashed = createHash('sha256').update(key).digest('base64url');
-    const { rows } = await asOps(this.#db, (trx) =>
-      sql<{ hits: string }>`
+    const hash = this.#secret === undefined ? createHash('sha256') : createHmac('sha256', this.#secret);
+    const hashed = hash.update(key).digest('base64url');
+    if (this.#counting >= COUNTING_AT_ONCE) await new Promise<void>((resolve) => this.#queue.push(resolve));
+    else this.#counting += 1;
+    try {
+      await this.#count(hashed, held, block);
+    } finally {
+      const next = this.#queue.shift();
+      if (next === undefined) this.#counting -= 1;
+      else next();
+    }
+  }
+
+  async #count(hashed: string, held: Tickets, block: number): Promise<void> {
+    const { rows } = await asOps(this.#db, async (trx) => {
+      // So a count nobody waits for any more gives its connection back.
+      await sql`select set_config('statement_timeout', ${String(COUNT_WAIT_MS)}, true)`.execute(trx);
+      return sql<{ hits: string }>`
         insert into ops.request_counts as counted (key, window_ends_at, hits)
         values (${hashed}, ${new Date(held.resetAt)}, ${block})
         on conflict (key, window_ends_at) do update set hits = counted.hits + excluded.hits
-        returning hits`.execute(trx),
-    );
+        returning hits`.execute(trx);
+    });
     const last = Number(rows[0]?.hits);
     if (!Number.isSafeInteger(last)) throw new Error('rate limits: no count came back');
     held.last = last;
@@ -185,13 +213,29 @@ export class PostgresRateLimitStore implements RateLimitStore {
   }
 }
 
+/** Rejects when `work` takes longer than `ms`; the work goes on. */
+async function inTime(work: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${COUNT_WAIT_MS} ms`)), Math.max(0, ms));
+  });
+  try {
+    await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const limits = new WeakMap<Services, RateLimitStore>();
 
-/** The process's one shared counter: the API's limits and every package's own count in it. */
-export function sharedRateLimits(services: Services): RateLimitStore {
+/**
+ * The process's one shared counter: the API's limits and every package's own count in it. The server makes
+ * it first, with a `secret` that every copy has.
+ */
+export function sharedRateLimits(services: Services, secret?: string): RateLimitStore {
   let store = limits.get(services);
   if (store === undefined) {
-    store = new PostgresRateLimitStore(services.db, services.logger);
+    store = new PostgresRateLimitStore(services.db, services.logger, secret === undefined ? {} : { secret });
     limits.set(services, store);
   }
   return store;

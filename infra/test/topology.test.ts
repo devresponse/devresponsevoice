@@ -106,14 +106,14 @@ describe('deploys (9.3, Q3)', () => {
 });
 
 describe('connections', () => {
-  it('fits every copy twice, as in a deploy, in what Postgres accepts', async () => {
+  it('fits every copy in what Postgres accepts, beside those a deploy replaces', async () => {
     const declared = await discoverEnv();
     const byDefault = (name: string): number =>
       Number(declared.find((d) => name in d.declaration.vars)?.declaration.vars[name]?.parse(undefined));
     const database = byDefault('DATABASE_POOL_MAX');
     const jobs = byDefault('JOBS_POOL_MAX');
     const budget = connectionBudget(APP_SERVICES, { database, jobs });
-    expect(budget).toBe(2 * (2 * 15 + 2 * 16 + 2 * 8));
+    expect(budget).toBe(2 * (2 * 15 + 2 * 8) + 3 * (2 * 16));
     expect(budget).toBeLessThanOrEqual(MAX_CONNECTIONS - SPARE_CONNECTIONS);
     const entrypoint = readFileSync(new URL('../postgres/voice-entrypoint.sh', import.meta.url), 'utf8');
     expect(entrypoint).toContain(`max_connections=\${VOICE_MAX_CONNECTIONS:-${MAX_CONNECTIONS}}`);

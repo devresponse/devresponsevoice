@@ -102,7 +102,9 @@ export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
     // Shared by every copy, in Postgres. Without services (some tests) each app keeps its own.
     rateLimit: {
       policy: { limit: options.config.API_RATE_LIMIT_PER_MINUTE, windowMs: 60_000 },
-      ...(options.services === undefined ? {} : { store: sharedRateLimits(options.services) }),
+      ...(options.services === undefined
+        ? {}
+        : { store: sharedRateLimits(options.services, options.config.CALL_TOKEN_KEYS) }),
     },
     idempotency: {
       windowMs: options.config.API_IDEMPOTENCY_WINDOW_SECONDS * 1000,

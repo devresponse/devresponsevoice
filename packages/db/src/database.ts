@@ -92,15 +92,17 @@ export async function assertFailsClosed(db: Kysely<AllTables>): Promise<void> {
   }
 }
 
+/** What pg's pool and PgBouncer say when there is no connection to be had; neither gives it a code of its own. */
+const NO_CONNECTION =
+  /^(timeout exceeded when trying to connect|Connection terminated due to connection timeout)$|query_wait_timeout|no more connections allowed/;
+
 /**
- * Whether work failed for want of a connection: the pool stayed full for DATABASE_POOL_WAIT_MS, or
- * Postgres or PgBouncer had none left. Nothing ran, so it may be tried again.
+ * Whether a transaction failed for want of a connection: the pool stayed full for DATABASE_POOL_WAIT_MS,
+ * or Postgres or PgBouncer had none left. That transaction didn't run; an earlier one of the same work may have.
  */
 export function isDatabaseBusy(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  // pg-pool gives its timeout no code.
-  if (error.message === 'timeout exceeded when trying to connect') return true;
-  return (error as { code?: unknown }).code === '53300';
+  return (error as { code?: unknown }).code === '53300' || NO_CONNECTION.test(error.message);
 }
 
 /** Every table of every module: what a `Kysely` handed to a module's code is typed with. */

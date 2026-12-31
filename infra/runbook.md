@@ -181,20 +181,22 @@ Before production takes calls, staging gets a kit of its own (Yuri, 9 December 2
      ```
   3. Deploy it while no call runs. The migrations change how a call's use is recorded, so a runner of the version before can't write down the calls it still finishes, and they are found by the nightly check instead.
   4. After it, `GET /v1/ops/billing/accounts?state=managed` shows each managed plan with the `ai_credits` the migration worked out for it (modules/billing/service QUESTIONS.md Q20). Change the ones that are off.
-- **Roll back:** promote the previous digest the same way (Railway, production, the previous deployment's image), or redeploy the previous production deployment in Railway. A migration doesn't roll back: the previous image runs on the newer schema.
+- **Roll back:** promote the previous digest the same way (Railway, production, the previous deployment's image), or redeploy the previous production deployment in Railway. A migration doesn't roll back: the previous image runs on the newer schema. Its pre-deploy migration refuses, since it doesn't know the newer files, so clear the service's pre-deploy command for the rollback and put it back after.
 
 ## Connections
 
-Postgres accepts 200 connections (`VOICE_MAX_CONNECTIONS` on `postgres`, read when it starts). What every copy may open must fit in that **twice**, since a deploy runs the old copies beside the new, the runner's for up to 31 minutes:
+Postgres accepts 250 connections (`VOICE_MAX_CONNECTIONS` on `postgres`, read when it starts). What every copy may open must fit in that beside the copies a deploy replaces, and a runner drains for up to 31 minutes, long enough for a second deploy:
 
-| Service | Copies | Each: work + jobs + LISTEN | Together |
-| --- | --- | --- | --- |
-| `edge` | 2 | 10 + 4 + 1 | 30 |
-| `runner` | 2 | 10 + 4 + 2 | 32 |
-| `chat` | 2 | 5 + 2 + 1 | 16 |
-| Twice, during a deploy | | | 156 |
+| Service | Copies | Each: work + jobs + LISTEN | Together | Generations at once | Most |
+| --- | --- | --- | --- | --- | --- |
+| `edge` | 2 | 10 + 4 + 1 | 30 | 2 | 60 |
+| `runner` | 2 | 10 + 4 + 2 | 32 | 3 | 96 |
+| `chat` | 2 | 5 + 2 + 1 | 16 | 2 | 32 |
+| All | | | | | 188 |
 
-`infra/test/topology.test.ts` fails a change to `src/topology.ts` that passes 180, which keeps 20 for superusers, the migrations, the backup loop and a person. It can't see a pool size set by hand in Railway. To run more copies, in this order: raise `VOICE_MAX_CONNECTIONS` (a restart of `postgres`, so a planned minute of downtime, and roughly 5 to 10 MB of memory for each connection in use), and past about 400 put PgBouncer in front (packages/db runbook, "Behind PgBouncer").
+A third deploy within 31 minutes, while long calls hold the runners of the first two, adds 32 more; that still fits.
+
+`infra/test/topology.test.ts` fails a change to `src/topology.ts` that passes 230, which keeps 20 for superusers, the migrations, the backup loop and a person. It can't see a pool size set by hand in Railway. To run more copies, in this order: raise `VOICE_MAX_CONNECTIONS` (a restart of `postgres`, so a planned minute of downtime, and roughly 5 to 10 MB of memory for each connection in use), and past about 400 put PgBouncer in front (packages/db runbook, "Behind PgBouncer").
 
 A shared Postgres, such as the prototype's, counts everyone's pools: AUTH and the Voice UI open up to 10 a copy each.
 

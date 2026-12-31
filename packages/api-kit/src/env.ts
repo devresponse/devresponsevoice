@@ -50,8 +50,8 @@ export const env = defineEnv({
       .optional(),
     /** Requests one token source may make per minute, over every copy (QUESTIONS.md Q1). */
     API_RATE_LIMIT_PER_MINUTE: intVar({ min: 1, default: DEFAULT_RATE_LIMIT.limit }),
-    /** How long a POST's first answer is kept for its Idempotency-Key (QUESTIONS.md Q2). */
-    API_IDEMPOTENCY_WINDOW_SECONDS: intVar({ min: 1, default: DEFAULT_IDEMPOTENCY_WINDOW_MS / 1000 }),
+    /** How long a POST's first answer is kept for its Idempotency-Key (QUESTIONS.md Q2); at least IDEMPOTENCY_CLAIM_MS. */
+    API_IDEMPOTENCY_WINDOW_SECONDS: intVar({ min: 300, default: DEFAULT_IDEMPOTENCY_WINDOW_MS / 1000 }),
     /** The largest request body /v1 accepts (QUESTIONS.md Q7). */
     API_BODY_LIMIT_BYTES: intVar({ min: 1, default: DEFAULT_BODY_LIMIT_BYTES }),
     /** The Voice UI's origin, the only one CORS allows (10.8). Unset: no browser origin is allowed. */

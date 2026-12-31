@@ -34,8 +34,8 @@ export interface StoredResponse {
 }
 
 /**
- * How long a request may hold its key before a retry may run instead, for a copy that died with it: as
- * long as the hosting platform lets a request go without an answer (5 minutes on Railway).
+ * How long a request may hold its key before a retry may run instead, for a copy that died with it: well
+ * past the longest a route takes, whose statements end after 30 s and whose vendor calls time out.
  */
 export const IDEMPOTENCY_CLAIM_MS = 300_000;
 
@@ -146,8 +146,9 @@ export function idempotency(options: {
     const caller = c.get('caller');
     const scope = [caller.source.kind, caller.source.id, c.get('orgId'), c.req.method, c.req.path, key].join('\n');
     const storeKey = sha256(scope);
-    // Hono keeps the body it read, so the route's validator reads the same text again.
-    const fingerprint = sha256(await c.req.text());
+    // Hono keeps the body it read, so the route's validator reads the same text again. Hashed with the scope,
+    // whose key the store never sees, so a short body can't be guessed from its hash.
+    const fingerprint = sha256(`${scope}\n${await c.req.text()}`);
     const begun = await options.store.begin(storeKey, fingerprint, now(), options.windowMs);
     switch (begun.state) {
       case 'mismatch':

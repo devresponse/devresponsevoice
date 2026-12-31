@@ -44,13 +44,15 @@ describe('a server that closes', () => {
   it('lets the requests it has finish, and takes no new one', async () => {
     const server = await startServer({ role: 'edge', port: 0, host: '127.0.0.1', fetch: slow(GOODBYE_MS + 700) });
     const url = `http://127.0.0.1:${server.port}/`;
-    const running = settled(fetch(url).then((res) => res.text()));
+    const answered = fetch(url);
+    const running = settled(answered.then((res) => res.text()));
     await new Promise((resolve) => setTimeout(resolve, 200));
     const from = Date.now();
     const closed = server.close();
     await new Promise((resolve) => setTimeout(resolve, GOODBYE_MS + 100));
     expect(await settled(fetch(url, { headers: { connection: 'close' } }).then((res) => res.text()))).toBe('cut off');
     expect(await running).toBe('done');
+    expect((await answered).headers.get('connection')).toBe('close');
     await closed;
     expect(Date.now() - from).toBeLessThan(GOODBYE_MS + 3_000);
   });
