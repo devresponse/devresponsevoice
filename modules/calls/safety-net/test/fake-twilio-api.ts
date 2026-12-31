@@ -154,6 +154,7 @@ export class FakeTwilioCloud {
       const [found] = this.#failures.splice(failure, 1);
       return error(found?.status ?? 503, 20500, 'injected failure');
     }
+    const sent = request.method === 'POST' ? await request.clone().text() : '';
     const form =
       request.method === 'POST'
         ? (request.headers.get('content-type') ?? '').startsWith('multipart/')
@@ -302,6 +303,9 @@ export class FakeTwilioCloud {
         if (fn === undefined || !(form instanceof FormData)) return error(404, 20404, 'no such function');
         const content = form.get('Content');
         if (!(content instanceof Blob)) return error(400, 20001, 'Content is required');
+        // Read from the bytes sent: a runtime may rewrite a Blob's type on the way out (Bun does).
+        const type = /name="Content"[^\r\n]*\r\nContent-Type: ([^\r\n]*)/i.exec(sent)?.[1];
+        if (type !== 'application/javascript') return error(400, 20001, 'Invalid function version content.');
         const sid = this.#sid('ZN');
         fn.versions.set(sid, {
           sid,
