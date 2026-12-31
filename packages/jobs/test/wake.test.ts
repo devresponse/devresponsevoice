@@ -114,4 +114,52 @@ describe('wakeOn', () => {
     for (let tries = 1; tries < 20 && !(await within(500, () => delivered.includes(id))); tries += 1) await write();
     await until('the relay', () => delivered.includes(id));
   });
+
+  // As in a deploy: the edge keeps writing while the old runner stops. The relay's run would go on for its
+  // whole budget (60 s), past the stop timeout, and be failed there: a dead letter for no fault.
+  it('a relay kept busy by writes ends when its runner stops, and leaves no dead letter', async () => {
+    let handled = 0;
+    const busy = await startJobs({
+      db: database.db,
+      connectionString: database.url,
+      definitions: createRelayJobs([
+        defineConsumer({
+          consumer: 'inbox_busy',
+          module: 'inbox',
+          patterns: ['calls.call.*.v1'],
+          async handle() {
+            handled += 1;
+            // Slower than the writes, so there is always more to do.
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          },
+        }),
+      ]),
+      work: true,
+      events: new FakeEventSink<PlatformTransaction>(),
+      logger,
+      pollIntervalMs: 60_000,
+      stopTimeoutMs: 3_000,
+    });
+    let writing = true;
+    const writer = (async () => {
+      for (let n = 0; writing; n += 1) {
+        await withOrg(database.db, ORG, (tx) =>
+          inModule(tx, 'calls', () =>
+            emit(tx, { type: 'calls.call.started.v1', aggregateType: 'call', aggregateId: `call_b${n}`, payload: {} }),
+          ),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    })();
+    await until('the busy relay', () => handled > 20, 20_000);
+    const started = performance.now();
+    await busy.stop();
+    const took = performance.now() - started;
+    writing = false;
+    await writer;
+    expect(took).toBeLessThan(2_500);
+    const { rows } = await sql<{ n: string }>`
+      select count(*) as n from pgboss.job where name = 'events.relay' and state = 'failed'`.execute(database.owner);
+    expect(Number(rows[0]?.n)).toBe(0);
+  });
 });

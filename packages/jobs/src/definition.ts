@@ -147,6 +147,12 @@ export interface JobContext<D> {
    * Undefined for other jobs, and in a test's own context.
    */
   wakes?: () => number;
+  /**
+   * Aborted as soon as the runner starts to stop, while `signal` lets a run go on until the stop timeout.
+   * For a run that works through a list and can leave the rest to the next run: end early, and return.
+   * Undefined in a test's own context.
+   */
+  stopping?: AbortSignal;
 }
 
 /** A NOTIFY channel name, as `wakeOn` takes it: a lower-case SQL identifier. */

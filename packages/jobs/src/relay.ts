@@ -898,6 +898,9 @@ export function createRelayJobs(consumers: readonly ConsumerDefinition[]): JobDe
         await syncSubscriptions(job.db, consumers);
         synced = true;
       }
+      // Under steady writes a run lasts its whole budget, longer than a stopping runner waits. It ends as the
+      // runner starts to stop, or pg-boss would fail it there and report a dead letter for nothing.
+      const signal = job.stopping === undefined ? job.signal : AbortSignal.any([job.signal, job.stopping]);
       const tried = new Set<string>();
       const onDeadLetter = async (letter: DeadLetter) => {
         await job.send(
@@ -919,7 +922,7 @@ export function createRelayJobs(consumers: readonly ConsumerDefinition[]): JobDe
           job,
           tried,
           deadline,
-          signal: job.signal,
+          signal,
           onDeadLetter,
         });
         // Out of time or aborted: what is done is kept, and the next run goes on from there.
