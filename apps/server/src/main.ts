@@ -11,7 +11,8 @@
 //   parser  the parser's private endpoints (W1-PARSE) and /healthz, with no database and no secret
 //
 // The edge, the runner and the chat need a migrated database to start (Railway's pre-deploy command,
-// infra/railway/migrate.sh). On SIGTERM the edge stops taking requests, the runner drains its calls
+// infra/railway/migrate.sh). On SIGTERM the edge stops taking requests and
+// finishes those it has (server.ts), the runner drains its calls
 // (9.3) and the parser its files, then each closes what it opened and exits.
 //
 // The edge's and the runner's every log line passes W1-OPS's log tap, which counts the warnings and
@@ -49,7 +50,7 @@ type Fetch = (request: Request) => Response | Promise<Response>;
 /** What a role runs: its HTTP answer, and what it does on SIGTERM before the server closes and after. */
 interface RoleParts {
   fetch?: Fetch;
-  /** Before the server closes: the runner's and the parser's drain. */
+  /** Before the server closes: the runner's and the parser's drain, and the end of the event streams. */
   drain?: () => Promise<void>;
   /** After the server closed. */
   close?: () => Promise<void>;
@@ -77,7 +78,12 @@ async function withServices(which: 'edge' | 'runner' | 'chat'): Promise<RolePart
     const connector = which === 'edge' ? connectorFromConfig({ ...config, ...orgApiEnv.read() }, api, logger) : null;
     const answer = withConnector((request) => api.app.fetch(request), connector);
     const chat = which === 'chat' ? 'only' : config.CHAT_ON_EDGE ? 'with' : 'without';
-    return { fetch: limitToServed(answer, chat), close: () => composed.stop() };
+    // The event streams end first: they never would on their own, and the server waits for its requests.
+    return {
+      fetch: limitToServed(answer, chat),
+      drain: async () => composed.endStreams(),
+      close: () => composed.stop(),
+    };
   }
   const { createCallRunner } = await import('@devresponse/voice-calls-runner');
   const runner = createCallRunner({ services: composed.services });

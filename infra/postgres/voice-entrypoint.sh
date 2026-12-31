@@ -9,6 +9,7 @@
 #   WALG_PGP_KEY              the backups' OpenPGP key, armored (infra/QUESTIONS.md Q4)
 #   WALG_PGP_KEY_PASSPHRASE   the private key's passphrase, set with it only during a restore
 #   VOICE_BACKUPS=off         runs without archiving; only for local tests, never on Railway
+#   VOICE_MAX_CONNECTIONS     connections Postgres accepts (250)
 #   RESTORE_TARGET_TIME       a minute in UTC, such as 2026-12-09T14:05:00Z, to restore to
 #   RESTORE_FROM_PREFIX       the prefix to restore from (the old server's WALG_S3_PREFIX)
 set -eu
@@ -19,7 +20,9 @@ fi
 shift
 
 # Server settings are added to the arguments with `set --`, so values with spaces stay whole.
-set -- postgres -c wal_level=replica "$@"
+# VOICE_MAX_CONNECTIONS holds every copy's pools beside those of the copies a deploy replaces
+# (infra/src/topology.ts connectionBudget; infra/runbook.md, "Connections").
+set -- postgres -c wal_level=replica -c "max_connections=${VOICE_MAX_CONNECTIONS:-250}" "$@"
 if [ "${VOICE_BACKUPS:-on}" = "off" ]; then
   echo "voice-postgres: VOICE_BACKUPS=off, archiving is disabled (local tests only)" >&2
   set -- "$@" -c archive_mode=off

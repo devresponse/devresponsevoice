@@ -1,7 +1,8 @@
+import { Agent, get } from 'node:http';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { limitToServed } from '../src/app.ts';
 import { currentRuntime, isRole, parseRole, ROLES } from '../src/role.ts';
-import { startServer } from '../src/server.ts';
+import { GOODBYE_MS, startServer } from '../src/server.ts';
 import { assertPinnedTz, readTz, TZ_CANARY, TZ_VERSION, tzProblem } from '../src/tz.ts';
 
 describe('roles', () => {
@@ -31,6 +32,68 @@ describe('the empty service', () => {
       }
     });
   }
+});
+
+describe('a server that closes', () => {
+  const slow = (ms: number) => async (): Promise<Response> => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return new Response('done');
+  };
+  const settled = (work: Promise<string>): Promise<string> => work.catch(() => 'cut off');
+
+  it('lets the requests it has finish, and takes no new one', async () => {
+    const server = await startServer({ role: 'edge', port: 0, host: '127.0.0.1', fetch: slow(GOODBYE_MS + 700) });
+    const url = `http://127.0.0.1:${server.port}/`;
+    const answered = fetch(url);
+    const running = settled(answered.then((res) => res.text()));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const from = Date.now();
+    const closed = server.close();
+    await new Promise((resolve) => setTimeout(resolve, GOODBYE_MS + 100));
+    expect(await settled(fetch(url, { headers: { connection: 'close' } }).then((res) => res.text()))).toBe('cut off');
+    expect(await running).toBe('done');
+    expect((await answered).headers.get('connection')).toBe('close');
+    await closed;
+    expect(Date.now() - from).toBeLessThan(GOODBYE_MS + 3_000);
+  });
+
+  it('tells clients that keep connections open to leave, instead of closing under them', async () => {
+    const server = await startServer({ role: 'edge', port: 0, host: '127.0.0.1' });
+    const kept: Array<string | undefined> = [];
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const ask = () =>
+      new Promise<void>((resolve, reject) => {
+        const asked = get({ host: '127.0.0.1', port: server.port, path: '/healthz', agent }, (res) => {
+          kept.push(res.headers.connection);
+          res.resume().once('end', resolve);
+        });
+        asked.once('error', reject);
+      });
+    await ask();
+    const closed = server.close();
+    await ask();
+    await ask();
+    expect(kept[0]).not.toBe('close');
+    expect(kept.slice(1)).toEqual(['close', 'close']);
+    agent.destroy();
+    await closed;
+  });
+
+  it('cuts off what still runs at the deadline', async () => {
+    const server = await startServer({
+      role: 'edge',
+      port: 0,
+      host: '127.0.0.1',
+      fetch: slow(20_000),
+      closeDeadlineMs: 300,
+    });
+    const running = settled(fetch(`http://127.0.0.1:${server.port}/`).then((res) => res.text()));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const from = Date.now();
+    await server.close();
+    expect(await running).toBe('cut off');
+    expect(Date.now() - from).toBeLessThan(3_000);
+  });
 });
 
 describe('the public text chat (21.2)', () => {

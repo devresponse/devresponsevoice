@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findRepoRoot } from '@devresponse/voice-core';
 import pg from 'pg';
+import { DB_ROLES } from './roles.ts';
 
 export interface Migration {
   /** The file name without `.sql`, which is its key in `voice.migrations`. */
@@ -175,7 +176,8 @@ export interface AppLoginOptions {
 /**
  * Sets up `login` as the app's login on the database at `connectionString` (db/README.md, "The app
  * login"): creates it when asked, then grants it every role the app switches to, with SET TRUE and
- * INHERIT FALSE (voice.grant_app_login). Run it as the user that ran the migrations, after them.
+ * INHERIT FALSE (voice.grant_app_login), and makes voice_none its default role here. Run it as the user
+ * that ran the migrations, after them.
  * Refuses a superuser, a login that bypasses row-level security and one that owns objects here.
  */
 export async function setUpAppLogin(
@@ -206,6 +208,16 @@ export async function setUpAppLogin(
         );
       }
       await client.query('SELECT voice.grant_app_login($1)', [login]);
+      // The role its connections start in where nobody may ask for one at the start: behind PgBouncer.
+      try {
+        await client.query(
+          `DO $$ BEGIN EXECUTE format('ALTER ROLE ${login} IN DATABASE %I SET role = ${DB_ROLES.none}', current_database()); END $$`,
+        );
+      } catch (error) {
+        // A login somebody else made is theirs to change. Without PgBouncer it needs no default, and
+        // behind it the service refuses to start (database.ts assertFailsClosed).
+        if ((error as { code?: unknown }).code !== '42501') throw error;
+      }
     },
     () => client.end(),
   );

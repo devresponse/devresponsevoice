@@ -88,17 +88,22 @@ export async function eventStreamResponse(options: EventStreamOptions): Promise<
     // A comment first, so proxies and the client see the stream open before any event.
     write(': connected\n\n');
     const streamKind = options.scope.kind === 'operator' ? 'ops' : 'org';
-    subscription = await options.hub.open(options.scope, options.lastEventId, (envelope, delivery) => {
-      const written = write(formatEvent(envelope));
-      // Events stream lag (13.4): from the event's time to its write here, after any wait for the
-      // safe horizon. A replay after a reconnect is old by design and isn't counted (QUESTIONS.md Q16).
-      if (written && !delivery.replay) {
-        recordDuration(METRICS.EVENTS_STREAM_LAG, now().getTime() - Date.parse(envelope.timestamp), {
-          stream: streamKind,
-        });
-      }
-      return written;
-    });
+    subscription = await options.hub.open(
+      options.scope,
+      options.lastEventId,
+      (envelope, delivery) => {
+        const written = write(formatEvent(envelope));
+        // Events stream lag (13.4): from the event's time to its write here, after any wait for the
+        // safe horizon. A replay after a reconnect is old by design and isn't counted (QUESTIONS.md Q16).
+        if (written && !delivery.replay) {
+          recordDuration(METRICS.EVENTS_STREAM_LAG, now().getTime() - Date.parse(envelope.timestamp), {
+            stream: streamKind,
+          });
+        }
+        return written;
+      },
+      end,
+    );
     if (closed) subscription.close();
     heartbeat = setInterval(() => write(': heartbeat\n\n'), heartbeatMs);
     expiry = setTimeout(end, remaining);

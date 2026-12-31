@@ -138,6 +138,23 @@ export interface OpsProbesTable {
   created_at: Generated<Date>;
 }
 
+export interface OpsRequestAnswersTable {
+  key: string;
+  fingerprint: string;
+  claim: string;
+  claimed_until: Date;
+  status: number | null;
+  headers: Json | null;
+  body: string | null;
+  expires_at: Date;
+}
+
+export interface OpsRequestCountsTable {
+  key: string;
+  window_ends_at: Date;
+  hits: string;
+}
+
 export interface OpsTerminationCredentialsTable {
   trunk_id: string;
   version: number;
@@ -201,6 +218,8 @@ export interface OpsTables {
   'ops.metric_points': OpsMetricPointsTable;
   'ops.outbox': OpsOutboxTable;
   'ops.probes': OpsProbesTable;
+  'ops.request_answers': OpsRequestAnswersTable;
+  'ops.request_counts': OpsRequestCountsTable;
   'ops.termination_credentials': OpsTerminationCredentialsTable;
   'ops.vendor_bindings': OpsVendorBindingsTable;
   'ops.vendor_health': OpsVendorHealthTable;

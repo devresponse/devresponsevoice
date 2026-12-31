@@ -15,11 +15,13 @@ The token carries a `voice.ops.*` permission for an organization other than the 
 
 ## Clients get 429 rate_limited
 
-One token source made more than `API_RATE_LIMIT_PER_MINUTE` requests in a minute on one edge copy. `RateLimit` shows what is left. Raise the variable only for a known good reason; each copy counts on its own (QUESTIONS.md Q1).
+One token source made more than `API_RATE_LIMIT_PER_MINUTE` requests in a minute, over every edge copy together. `RateLimit` shows what is left. Raise the variable only for a known good reason (QUESTIONS.md Q1).
+
+If the log says "rate limits: Postgres could not count, so this copy counts alone for a while", the limits are looser until it stops: look at the database (packages/db runbook).
 
 ## A POST answers 409 conflict, or 422 invalid_input pointing at /headers/idempotency-key
 
-409: the first request with that key is still running on this copy; retry after it ends. 422: the key is missing, malformed, or was reused with another body; it must use a new key for a new request. Both are client mistakes, not outages.
+409: the first request with that key is still running, on this copy or another; retry after it ends. If the copy that ran it died, the key is free again after 5 minutes. 422: the key is missing, malformed, or was reused with another body; it must use a new key for a new request. Both are client mistakes, not outages.
 
 ## A route answers 501 not_implemented
 

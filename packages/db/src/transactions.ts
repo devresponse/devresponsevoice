@@ -72,6 +72,25 @@ interface Opened {
   frames: Frame[];
 }
 
+/** How long a transaction's work may take, in milliseconds; 0 is no limit. */
+export interface TransactionLimits {
+  /** One statement (statement_timeout). */
+  statementMs: number;
+  /** Between two statements (idle_in_transaction_session_timeout): then Postgres ends the connection. */
+  idleMs: number;
+}
+
+const limitsOf = new WeakMap<object, TransactionLimits>();
+
+/**
+ * Holds every transaction `withOrg` and `withPlatform` open on `db` to `limits`, so one that hangs gives
+ * its connection and its locks back. Set in each transaction rather than on the connection, which
+ * PgBouncer shares.
+ */
+export function limitTransactions(db: object, limits: TransactionLimits): void {
+  limitsOf.set(db, limits);
+}
+
 const opened = new WeakMap<object, Opened>();
 /**
  * For each handle, the frame the current async path runs inside, so a call can tell whether it comes
@@ -91,7 +110,13 @@ async function run<H extends object, T>(
   return builder.execute(async (trx) => {
     // set_config(…, true) is SET LOCAL: both end with this transaction, so a pooled connection never
     // carries a role or an organization into the next one.
-    await sql`select set_config('role', ${DB_ROLES.none}, true), set_config(${ORG_SETTING}, ${orgId ?? ''}, true)`.execute(
+    const limits = limitsOf.get(db);
+    const timeouts =
+      limits === undefined
+        ? sql``
+        : sql`, set_config('statement_timeout', ${String(limits.statementMs)}, true),
+              set_config('idle_in_transaction_session_timeout', ${String(limits.idleMs)}, true)`;
+    await sql`select set_config('role', ${DB_ROLES.none}, true), set_config(${ORG_SETTING}, ${orgId ?? ''}, true)${timeouts}`.execute(
       trx,
     );
     const entry: Opened = { trx, open: true, platform: orgId === null, orgId, frames: [] };

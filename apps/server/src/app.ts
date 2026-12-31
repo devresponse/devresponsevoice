@@ -13,10 +13,12 @@ import {
   createKitTokenVerifier,
   type JwksFetcher,
   type KitTokenVerifier,
+  PostgresIdempotencyStore,
   PUBLIC_PATHS,
   parseCallTokenKeys,
   type RequestAudit,
   type Services,
+  sharedRateLimits,
   undeclaredRoutes,
 } from '@devresponse/voice-api-kit';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -97,8 +99,17 @@ export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
     verifier,
     routers: options.routers ?? [],
     logger,
-    rateLimit: { policy: { limit: options.config.API_RATE_LIMIT_PER_MINUTE, windowMs: 60_000 } },
-    idempotency: { windowMs: options.config.API_IDEMPOTENCY_WINDOW_SECONDS * 1000 },
+    // Shared by every copy, in Postgres. Without services (some tests) each app keeps its own.
+    rateLimit: {
+      policy: { limit: options.config.API_RATE_LIMIT_PER_MINUTE, windowMs: 60_000 },
+      ...(options.services === undefined
+        ? {}
+        : { store: sharedRateLimits(options.services, options.config.CALL_TOKEN_KEYS) }),
+    },
+    idempotency: {
+      windowMs: options.config.API_IDEMPOTENCY_WINDOW_SECONDS * 1000,
+      ...(options.services === undefined ? {} : { store: new PostgresIdempotencyStore(options.services.db) }),
+    },
     bodyLimitBytes: options.config.API_BODY_LIMIT_BYTES,
     corsOrigins: [
       ...(options.config.VOICE_UI_ORIGIN === undefined ? [] : [options.config.VOICE_UI_ORIGIN]),

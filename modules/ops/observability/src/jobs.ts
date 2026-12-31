@@ -2,6 +2,8 @@
 // - `observability.roll_up`: hourly at :23, rolls the metric store's minute rows older than
 //   METRIC_STORE.MINUTES_KEPT_MS into hours and deletes hour rows past 13 months (store.ts; docs/briefs
 //   QUESTIONS.md Q30), and probe results past PROBES_KEPT_MS.
+// - `observability.purge_requests`: every 10 minutes, deletes the kept answers of Idempotency-Keys and the
+//   rate limits' counts whose time is over (packages/api-kit shared-stores.ts).
 // - `observability.api_checks`: every minute, `check()` on every Ready and Live adapter, recorded as
 //   health samples (api-checks.ts; docs/briefs QUESTIONS.md Q33).
 // - `observability.probe_call`: every 5 minutes, one synthetic probe call at a time (probes.ts;
@@ -9,7 +11,7 @@
 // - `observability.digest`: daily at 12:00 UTC, the digest by email (digest.ts). Off while
 //   OBSERVABILITY_DIGEST_EMAILS is unset.
 
-import { domain, jobServices } from '@devresponse/voice-api-kit';
+import { domain, jobServices, purgeSharedRequests } from '@devresponse/voice-api-kit';
 import { SYNTHETIC_PROBES } from '@devresponse/voice-contracts';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
@@ -51,6 +53,20 @@ export const rollUpJob = defineJob({
     if (done.rolledUp > 0 || done.deleted > 0 || probesDeleted > 0) {
       found.logger.info('observability.rolled_up', { ...done, probesDeleted });
     }
+  },
+});
+
+export const purgeRequestsJob = defineJob({
+  name: 'observability.purge_requests',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  retry: { limit: 0 },
+  timeoutSeconds: 300,
+  schedules: [{ cron: '*/10 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const found = jobServices(job);
+    const deleted = await purgeSharedRequests(job.db, found.now());
+    if (deleted.answers > 0 || deleted.counts > 0) found.logger.info('observability.requests_purged', deleted);
   },
 });
 

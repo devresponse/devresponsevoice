@@ -15,6 +15,7 @@ import {
   problemStatus,
   problemResponse as webProblemResponse,
 } from '@devresponse/voice-core';
+import { isDatabaseBusy } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import type { z } from 'zod';
 
@@ -80,6 +81,12 @@ export function problemFor(error: unknown): ApiProblem | null {
     return new ApiProblem('plan_required', { detail: error.message, planRequired: error.details });
   }
   if (isDomainError(error)) return new ApiProblem(error.code, { detail: error.message });
+  if (isDatabaseBusy(error)) {
+    return new ApiProblem('unavailable', {
+      detail: 'Voice is busy. Try again in a moment.',
+      headers: { 'retry-after': '1' },
+    });
+  }
   if (isUnknownOrg(error)) {
     return new ApiProblem('not_found', { detail: 'Voice is not enabled for this organization.' });
   }

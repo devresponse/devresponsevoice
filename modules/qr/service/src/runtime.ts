@@ -2,7 +2,7 @@
 // way. It hangs on the process's one `Services`, as the text chat's does, and a test gives its own with
 // `setQrRuntime`.
 
-import { env as apiKitEnv, MemoryRateLimitStore, type RateLimitStore, type Services } from '@devresponse/voice-api-kit';
+import { env as apiKitEnv, type RateLimitStore, type Services, sharedRateLimits } from '@devresponse/voice-api-kit';
 import { DomainError } from '@devresponse/voice-contracts';
 import { hostOf } from './codes.ts';
 import { env } from './env.ts';
@@ -33,7 +33,7 @@ function build(s: Services, origin: string | undefined, other: string | undefine
     ownHosts: hosts(origin, other),
     addressHeader,
     addressMissing: false,
-    counters: new MemoryRateLimitStore(),
+    counters: sharedRateLimits(s),
     lookups: new ScanLookups(),
     scans: new ScanCounter(s.db, s.logger),
   };

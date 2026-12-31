@@ -12,6 +12,7 @@
 | `src/audit.ts` | `auditRequests`: once answered, every write, every `/v1/ops` request and every `DR-Act-As` request goes to the audit hook (`RequestAudit`), with its route, parameters and status; a hook that fails turns the answer into a 500 (QUESTIONS.md Q6). W1-API implements the hook over `audit_log`. |
 | `src/plan-gate.ts` | The organization's tier: a route defined with a `planFeature` answers `plan_required` (403) with the lowest tier that has it, unless the tier has the feature (QUESTIONS.md Q20). On what creates, changes or uses a feature; `defineRoute` refuses it on a GET or a DELETE. |
 | `src/rate-limit.ts` | Per token source (session or API key), with `RateLimit-Policy` and `RateLimit` headers and a 429 with `Retry-After`. |
+| `src/shared-stores.ts` | The server's stores for those limits and for the Idempotency-Keys, in Postgres (`ops.request_counts`, `ops.request_answers`), so every copy counts and answers as one. `sharedRateLimits(services)` is the counter for a package's own limits (text chat, QR scans). |
 | `src/idempotency.ts` | `Idempotency-Key` required on every POST; the first answer is replayed for the window (`Idempotent-Replayed: true`), another body with the same key is a 422, a retry while the first runs is a 409, a 5xx or a `plan_required` releases the key. |
 | `src/etag.ts` | ETag on every 200 JSON GET, 304 on `If-None-Match`; `assertIfMatch` for handlers that change a resource (412). |
 | `src/paging.ts` | Cursor paging: `PageQuerySchema`, `pageSchema`, `pageJson`, `encodeCursor` and `decodeCursor`. |

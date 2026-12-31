@@ -1,6 +1,6 @@
-// The limits of the public chat (design 21.6), counted in the process's memory in fixed windows, as
-// api-kit's rate limits are: with N copies a visitor can make up to N times each. The address is a key
-// in memory only, never stored or logged. What bounds cost is in Postgres instead (allowance.ts).
+// The limits of the public chat (design 21.6), counted across every copy in fixed windows, as api-kit's
+// rate limits are (its shared-stores.ts). The address is never logged, and stored only as a hash, until
+// its window ends. What bounds cost is allowance.ts.
 
 import { ApiProblem, addressKey, type Services } from '@devresponse/voice-api-kit';
 import type { Context } from 'hono';
@@ -27,7 +27,7 @@ export const CONVERSATION_LIMIT = { limit: 10, windowMs: MINUTE } as const;
 
 async function count(s: Services, key: string, policy: { limit: number; windowMs: number }): Promise<void> {
   const now = s.now().getTime();
-  const hit = await chatRuntime(s).counters.hit(key, policy.windowMs, now);
+  const hit = await chatRuntime(s).counters.hit(key, policy.windowMs, now, policy.limit);
   if (hit.count > policy.limit) {
     throw new ApiProblem('rate_limited', {
       detail: 'Too many requests. Wait a little and try again.',

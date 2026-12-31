@@ -1,8 +1,15 @@
-// What this package keeps per process: its settings, the human check and the counters of the limits.
+// What this package keeps per process: its settings, the human check and the limits' counter, whose
+// counts every copy shares.
 // Routes are module-level routers, so it hangs on the process's one `Services` (api-kit services.ts),
 // and a test gives its own with `setChatRuntime`.
 
-import { env as apiKitEnv, MemoryRateLimitStore, type RateLimitStore, type Services } from '@devresponse/voice-api-kit';
+import {
+  env as apiKitEnv,
+  MemoryRateLimitStore,
+  type RateLimitStore,
+  type Services,
+  sharedRateLimits,
+} from '@devresponse/voice-api-kit';
 import type { ChatChannels } from '@devresponse/voice-contracts';
 import { type WidgetFiles, widgetFiles } from './assets.ts';
 import { createTelegramChannel } from './channels/telegram.ts';
@@ -31,7 +38,7 @@ export function chatRuntime(s: Services): ChatRuntime {
     runtime = {
       addressHeader: values.CHAT_CLIENT_IP_HEADER,
       humanCheck: humanCheckFrom(values),
-      counters: new MemoryRateLimitStore(),
+      counters: sharedRateLimits(s),
       channels: { telegram: createTelegramChannel() },
       publicOrigin: apiKitEnv.read().VOICE_PUBLIC_ORIGIN,
       files: widgetFiles(values.CHAT_WIDGET_DIR),

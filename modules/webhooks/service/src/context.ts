@@ -47,12 +47,12 @@ export function eventHubFor(services: Services): EventHub {
   return hub;
 }
 
-/** Stops the hub of `services`, if one was made (the server's shutdown). */
+/**
+ * Ends every stream of `services`, and refuses new ones from then on (the server's shutdown): a stream
+ * opened while the server closes would hold it open.
+ */
 export function stopEventHub(services: Services): void {
-  const hub = hubs.get(services);
-  if (hub === undefined) return;
-  hubs.delete(services);
-  hub.stop();
+  eventHubFor(services).stop();
 }
 
 /** W1-CRED's key wrapper; `ServiceNotWiredError` (a logged 500) until the server wires it. */

@@ -11,7 +11,7 @@
 
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import pg from 'pg';
-import { env } from './env.ts';
+import { directUrl, env } from './env.ts';
 import { DB_ROLES } from './roles.ts';
 
 /** What a listener runs. Neither may block for long: they run on the connection's event loop turn. */
@@ -43,7 +43,7 @@ export interface NotificationsHandle extends Notifications {
 }
 
 export interface NotificationsOptions {
-  /** The Voice database. Default: DATABASE_URL. */
+  /** The Voice database, never through PgBouncer, which loses notifications. Default: `directUrl`. */
   connectionString?: string;
   /** The `application_name` Postgres shows for the connection, such as `voice-edge-listen`. */
   applicationName?: string;
@@ -155,7 +155,7 @@ class PgNotifications implements NotificationsHandle {
   }
 
   async #connect(): Promise<pg.Client> {
-    const connectionString = this.#connectionString ?? env.read().DATABASE_URL;
+    const connectionString = this.#connectionString ?? directUrl(env.read());
     const client = new pg.Client({
       connectionString,
       options: `-c role=${DB_ROLES.none}`,

@@ -26,11 +26,12 @@ export interface RateLimitHit {
 }
 
 /**
- * Counts requests per key in fixed windows. The default store is one edge copy's memory, so with N
- * copies a source can make up to N times the limit (QUESTIONS.md Q1); a shared store can replace it.
+ * Counts requests per key in fixed windows. The server's store is shared by every copy, in Postgres
+ * (shared-stores.ts); the memory one below is for tests and for while Postgres can't answer.
  */
 export interface RateLimitStore {
-  hit(key: string, windowMs: number, nowMs: number): Promise<RateLimitHit> | RateLimitHit;
+  /** `limit` is what the count is held to, so that a shared store knows how closely it must count. */
+  hit(key: string, windowMs: number, nowMs: number, limit?: number): Promise<RateLimitHit> | RateLimitHit;
 }
 
 /** The most sources a store remembers. Past it the oldest is forgotten, so many addresses can't fill the memory. */
@@ -95,7 +96,12 @@ export function rateLimit(options: {
   return async (c, next) => {
     const source = c.get('caller').source;
     const at = now();
-    const hit = await options.store.hit(`${source.kind}:${source.id}`, options.policy.windowMs, at);
+    const hit = await options.store.hit(
+      `${source.kind}:${source.id}`,
+      options.policy.windowMs,
+      at,
+      options.policy.limit,
+    );
     const resetIn = Math.ceil((hit.resetAt - at) / 1000);
     const headers = {
       'ratelimit-policy': policyHeader,
