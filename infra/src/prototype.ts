@@ -719,8 +719,9 @@ export function prototypeServices(
       public: true,
       customHost: site ? site.authHost : null,
       // 503 until both of the kit's schemas are migrated (kit docs/docker.md §7), so a deploy waits for
-      // kit-migrate.
-      healthcheckPath: '/api/health/ready',
+      // kit-migrate. From then on it answers without the database, because Railway keeps asking: with
+      // /api/health/ready one moment without Postgres would take every copy out at once.
+      healthcheckPath: '/api/health/started',
       variables: {
         PORT: lit(String(KIT_PORT)),
         ...kitSettings(true, site),
@@ -775,8 +776,8 @@ export function prototypeServices(
       build: UI_BUILD,
       port: UI_PORT,
       customHost: site.uiHost,
-      // 503 until the kit's database answers (app-voice /api/health/ready).
-      healthcheckPath: '/api/health/ready',
+      // 503 until the kit's database has answered once, then without it, like the kit's.
+      healthcheckPath: '/api/health/started',
       // The kit's Option C settings for a side app (kit docs/integration-satellite-apps.md §5.2): the
       // kit's database, schema and secret, its own origin, the shared cookie's domain, and the kit as
       // the issuer of the handoffs the app switcher launches it with.
