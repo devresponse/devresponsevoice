@@ -7,7 +7,7 @@ import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { syncOrgsJob } from '../src/jobs.ts';
 import { createKitPlatformClient } from '../src/kit-client.ts';
-import { ORG_SYNC_ALERT, syncOrganizations } from '../src/org-sync.ts';
+import { ORG_SYNC_ALERT, ORG_SYNC_CONCURRENCY, ORG_SYNC_RUN_MS, syncOrganizations } from '../src/org-sync.ts';
 import { asPlatform, CLIENT_ID, CLIENT_SECRET, FakeKit, KIT_URL, ManualClock, memoryLogger } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -137,6 +137,37 @@ describe('the organization sync', () => {
         .slice(before)
         .filter((line) => Object.values(line).includes(ORG_SYNC_ALERT) && line.org_id === 'org_sync_a'),
     ).toEqual([]);
+  });
+
+  it('reads the longest unread first, and goes on with the others when a run has no more time', async () => {
+    const { clock, kit } = setUp();
+    for (const id of ORGS) kit.organizations.set(id, { name: id, status: 'active', ...empty });
+    await asPlatform(database, 'core', (db) =>
+      db.updateTable('core.orgs').set({ kit_synced_at: null }).where('id', '=', 'org_sync_f').execute(),
+    );
+    const { logger } = memoryLogger();
+    const client = createKitPlatformClient({
+      kitUrl: KIT_URL,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      // Each read takes the whole run, so only the first ones are started.
+      fetch: async (...request: Parameters<typeof kit.fetch>) => {
+        const answer = await kit.fetch(...request);
+        if (String(request[0]).includes('/organizations/')) {
+          clock.advance(ORG_SYNC_RUN_MS);
+        }
+        return answer;
+      },
+      now: clock.now,
+      timeoutMs: 5_000,
+    });
+    const run = () => syncOrganizations({ db: database.db, kit: client, logger, now: clock.now });
+    const first = [...(await run()).keys()];
+    expect(first.length).toBeLessThan(ORGS.length);
+    expect(first.length).toBeLessThanOrEqual(ORG_SYNC_CONCURRENCY);
+    expect(first).toContain('org_sync_f');
+    const second = [...(await run()).keys()];
+    expect(new Set([...first, ...second])).toEqual(new Set(ORGS));
   });
 
   it('runs every 5 minutes as one exclusive job that is never retried', () => {

@@ -15,7 +15,7 @@ Every write through `/v1`, every `/v1/ops` request and every act-as request is a
 
 ## `organization sync has had no good read from the kit for 30 minutes`
 
-Error line with `alert: org_sync`, one per organization per run (every 5 minutes) while it lasts. The sync never suspends on a failed read, so calls go on as before; only a kit suspension or deletion made meanwhile is not yet applied. The line before it (`organization sync could not read the kit`) names the `reason`: the same codes as for people lookups above, plus `not_found` (the kit answered 404: an ID it never had, never taken for a deletion). For `not_found`, check the organization's ID in the kit; if the kit really deleted it without its deletion record, suspend it by hand (`POST /v1/ops/orgs/{id}/suspend`).
+Error line with `alert: org_sync`, one per organization per run (every 5 minutes) while it lasts. The sync never suspends on a failed read, so calls go on as before; only a kit suspension or deletion made meanwhile is not yet applied. The line before it (`organization sync could not read the kit`) names the `reason`: the same codes as for people lookups above, plus `not_found` (the kit answered 404: an ID it never had, never taken for a deletion). With so many organizations that a full round takes longer than 30 minutes, one failed read is enough for the line: `organization sync done` says how many a run reads. For `not_found`, check the organization's ID in the kit; if the kit really deleted it without its deletion record, suspend it by hand (`POST /v1/ops/orgs/{id}/suspend`).
 
 ## Enabling an organization
 
